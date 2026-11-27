@@ -1,0 +1,217 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated user account record in the users table",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "mobileNumber": { "type": "string", "minLength": 10, "maxLength": 15 },
+        "email": { "type": "string", "maxLength": 200 },
+        "accountType": { "type": "string", "enum": ["VENDOR", "LENDER_OFFICER"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fullName", "mobileNumber", "accountType", "createdAt", "updatedAt"]
+    },
+    "Vendor": {
+      "title": "Vendor",
+      "description": "Vendor profile linked to a user record",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "onboardingStatus": { "type": "string", "enum": ["PENDING", "COMPLETED"] },
+        "badgeCode": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "onboardingStatus", "badgeCode", "createdAt", "updatedAt"]
+    },
+    "Business": {
+      "title": "Business",
+      "description": "Micro-enterprise record linked to a vendor",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vendorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "businessType": { "type": "string", "maxLength": 80 },
+        "location": { "type": "string", "maxLength": 120 },
+        "operatingYears": { "type": "number" },
+        "initialWorkingCapital": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "vendorId", "businessName", "businessType", "location", "operatingYears", "initialWorkingCapital", "createdAt", "updatedAt"]
+    },
+    "Institution": {
+      "title": "Institution",
+      "description": "Microfinance institution or cooperative bank record",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "institutionName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "registrationCode": { "type": "string", "maxLength": 60 },
+        "location": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "institutionName", "registrationCode", "location", "createdAt", "updatedAt"]
+    },
+    "InstitutionMember": {
+      "title": "InstitutionMember",
+      "description": "Lender officer membership record linked to an institution and user",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "institutionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "designation": { "type": "string", "maxLength": 100 },
+        "badgeCode": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "institutionId", "designation", "badgeCode", "createdAt", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Cash-flow ledger transaction linked to a vendor and business",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vendorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 20 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "amount": { "type": "number" },
+        "type": { "type": "string", "enum": ["INCOME", "BUSINESS_EXPENSE", "HOUSEHOLD_DRAW"] },
+        "category": { "type": "string", "maxLength": 80 },
+        "paymentMode": { "type": "string", "enum": ["UPI", "CASH", "BANK_TRANSFER"] },
+        "isHouseholdDraw": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "vendorId", "businessId", "date", "description", "amount", "type", "category", "paymentMode", "isHouseholdDraw", "createdAt"]
+    },
+    "Loan": {
+      "title": "Loan",
+      "description": "Microloan facility or application linked to a vendor and business",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vendorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vendorName": { "type": "string", "maxLength": 120 },
+        "businessName": { "type": "string", "maxLength": 160 },
+        "businessType": { "type": "string", "maxLength": 80 },
+        "lenderName": { "type": "string", "maxLength": 160 },
+        "loanPurpose": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "principalAmount": { "type": "number" },
+        "disbursedAmount": { "type": "number" },
+        "remainingPrincipal": { "type": "number" },
+        "interestRateAnnual": { "type": "number" },
+        "tenureMonths": { "type": "number" },
+        "status": { "type": "string", "enum": ["DRAFT", "SUBMITTED", "UNDER_REVIEW", "APPROVED", "SANCTIONED", "DISBURSED", "CLOSED", "REJECTED"] },
+        "appliedDate": { "type": "string", "maxLength": 20 },
+        "nextDueDate": { "type": "string", "maxLength": 20 },
+        "nextInstallmentAmount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "vendorId", "businessId", "vendorName", "businessName", "businessType", "lenderName", "loanPurpose", "principalAmount", "disbursedAmount", "remainingPrincipal", "interestRateAnnual", "tenureMonths", "status", "appliedDate", "createdAt", "updatedAt"]
+    },
+    "RepaymentSchedule": {
+      "title": "RepaymentSchedule",
+      "description": "Amortized loan installment record in repayment_schedules",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vendorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "loanId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "installmentNumber": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "principalAmount": { "type": "number" },
+        "interestAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["UPCOMING", "PAID", "PARTIAL", "OVERDUE", "AWAITING_CONFIRMATION"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "vendorId", "loanId", "installmentNumber", "dueDate", "principalAmount", "interestAmount", "totalAmount", "paidAmount", "status", "createdAt", "updatedAt"]
+    },
+    "Consent": {
+      "title": "Consent",
+      "description": "Vendor privacy vault consent configuration",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vendorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "share30DayAggregatedRevenue": { "type": "boolean" },
+        "shareBusinessExpenseBreakdown": { "type": "boolean" },
+        "shareHouseholdWithdrawalDetails": { "type": "boolean" },
+        "shareRepaymentHistory": { "type": "boolean" },
+        "allowAutomatedEarlyWarningAlerts": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "vendorId", "share30DayAggregatedRevenue", "shareBusinessExpenseBreakdown", "shareHouseholdWithdrawalDetails", "shareRepaymentHistory", "allowAutomatedEarlyWarningAlerts", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Tamper-evident access audit log entry",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vendorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "viewerName": { "type": "string", "maxLength": 120 },
+        "viewerInstitution": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "maxLength": 240 },
+        "timestampDisplay": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "vendorId", "viewerName", "viewerInstitution", "action", "timestampDisplay", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Private user account documents owned by userId"
+    },
+    "/vendors/{vendorId}": {
+      "schema": { "$ref": "#/entities/Vendor" },
+      "description": "Vendor onboarding profile documents"
+    },
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/Business" },
+      "description": "Vendor business profile documents"
+    },
+    "/institutions/{institutionId}": {
+      "schema": { "$ref": "#/entities/Institution" },
+      "description": "Lending institution documents"
+    },
+    "/institution_members/{memberId}": {
+      "schema": { "$ref": "#/entities/InstitutionMember" },
+      "description": "Lender officer membership documents"
+    },
+    "/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Cash-flow ledger transaction records"
+    },
+    "/loans/{loanId}": {
+      "schema": { "$ref": "#/entities/Loan" },
+      "description": "Microloan facility and application documents"
+    },
+    "/repayment_schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/RepaymentSchedule" },
+      "description": "Amortized loan repayment installment records"
+    },
+    "/consents/{consentId}": {
+      "schema": { "$ref": "#/entities/Consent" },
+      "description": "Vendor privacy vault consent toggles"
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Audit trail entries for profile views and consent updates"
+    }
+  }
+}

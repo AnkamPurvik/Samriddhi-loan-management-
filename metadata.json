@@ -1,0 +1,6 @@
+{
+  "name": "Samriddhi — Microloan & Cash-Flow Platform",
+  "description": "Dignified financial intelligence, cash-flow ledger, and privacy-first microloan management for Indian micro-entrepreneurs and community lenders.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
