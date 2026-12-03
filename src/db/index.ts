@@ -1,8 +1,7 @@
+import os from 'node:os';
 import path from 'node:path';
-import { PGlite } from '@electric-sql/pglite';
 import { sql } from 'drizzle-orm';
 import { drizzle as drizzleNodePg, type NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import pg from 'pg';
 import { runSchemaBootstrap } from './bootstrap.ts';
 import * as schema from './schema.ts';
@@ -16,7 +15,7 @@ declare global {
   // eslint-disable-next-line no-var
   var _postgresPool: pg.Pool | undefined;
   // eslint-disable-next-line no-var
-  var _pgliteClient: PGlite | undefined;
+  var _pgliteClient: unknown | undefined;
   // eslint-disable-next-line no-var
   var _samriddhiDbInstance: AppDatabase | undefined;
   // eslint-disable-next-line no-var
@@ -58,7 +57,7 @@ const resolvePgliteDir = (): string => {
     return process.env.PGLITE_DATA_DIR.trim();
   }
   if (isServerlessEnvironment()) {
-    return '/tmp/samriddhi-pgdata';
+    return path.join(os.tmpdir(), 'samriddhi-pgdata');
   }
   return path.join(process.cwd(), '.local-pgdata');
 };
@@ -120,15 +119,7 @@ export const getPool = (): pg.Pool => {
   return pool;
 };
 
-const getOrCreatePglite = (): PGlite => {
-  if (!global._pgliteClient) {
-    const dataDir = resolvePgliteDir();
-    global._pgliteClient = new PGlite(dataDir);
-  }
-  return global._pgliteClient;
-};
-
-const getOrCreateDb = (): AppDatabase => {
+async function initDbInstanceAsync(): Promise<AppDatabase> {
   if (global._samriddhiDbInstance) {
     return global._samriddhiDbInstance;
   }
@@ -136,33 +127,72 @@ const getOrCreateDb = (): AppDatabase => {
   const mode = detectMode();
   global._samriddhiDbMode = mode;
 
-  if (mode === 'pglite_local' || mode === 'pglite_vercel_ephemeral') {
-    const pglite = getOrCreatePglite();
-    // PGlite implements the full PostgreSQL wire semantics and Drizzle query interface.
-    global._samriddhiDbInstance = drizzlePglite(pglite, { schema }) as unknown as AppDatabase;
-  } else {
+  if (mode === 'external_url' || mode === 'cloud_sql') {
     const pool = getPool();
     global._samriddhiDbInstance = drizzleNodePg(pool, { schema });
+    return global._samriddhiDbInstance;
   }
 
-  return global._samriddhiDbInstance;
-};
+  // Lazy-load PGlite only when no external Postgres URL/host is configured
+  const [{ PGlite }, { drizzle: drizzlePglite }] = await Promise.all([
+    import('@electric-sql/pglite'),
+    import('drizzle-orm/pglite'),
+  ]);
 
-export const db: AppDatabase = getOrCreateDb();
+  let client: InstanceType<typeof PGlite> | undefined = global._pgliteClient as
+    | InstanceType<typeof PGlite>
+    | undefined;
+
+  if (!client) {
+    const dataDir = resolvePgliteDir();
+    try {
+      client = new PGlite(dataDir);
+      await client.waitReady;
+    } catch (dirErr) {
+      console.warn('PGlite filesystem init failed, falling back to in-memory Postgres:', dirErr);
+      client = new PGlite();
+      await client.waitReady;
+    }
+    global._pgliteClient = client;
+  } else {
+    await client.waitReady;
+  }
+
+  global._samriddhiDbInstance = drizzlePglite(client, { schema }) as unknown as AppDatabase;
+  return global._samriddhiDbInstance;
+}
+
+function getSyncDbInstance(): AppDatabase {
+  if (global._samriddhiDbInstance) {
+    return global._samriddhiDbInstance;
+  }
+  const mode = detectMode();
+  if (mode === 'external_url' || mode === 'cloud_sql') {
+    const pool = getPool();
+    global._samriddhiDbInstance = drizzleNodePg(pool, { schema });
+    return global._samriddhiDbInstance;
+  }
+  throw new Error('Database not yet initialized. Ensure ensureDatabaseReady() is awaited.');
+}
+
+export const db: AppDatabase = new Proxy({} as AppDatabase, {
+  get(_target, prop, receiver) {
+    const instance = getSyncDbInstance();
+    const value = Reflect.get(instance, prop, receiver);
+    return typeof value === 'function' ? value.bind(instance) : value;
+  },
+});
 
 export const ensureDatabaseReady = async (): Promise<void> => {
-  if (global._samriddhiSchemaReady) {
+  if (global._samriddhiSchemaReady && global._samriddhiDbInstance) {
     return;
   }
 
   if (!global._samriddhiDbReadyPromise) {
     global._samriddhiDbReadyPromise = (async () => {
       try {
-        const mode = global._samriddhiDbMode || detectMode();
-        if ((mode === 'pglite_local' || mode === 'pglite_vercel_ephemeral') && global._pgliteClient) {
-          await global._pgliteClient.waitReady;
-        }
-        await runSchemaBootstrap(db);
+        const instance = await initDbInstanceAsync();
+        await runSchemaBootstrap(instance);
         global._samriddhiSchemaReady = true;
         global._samriddhiDbError = undefined;
       } catch (err: unknown) {
@@ -189,7 +219,10 @@ export const getDatabaseDiagnostics = () => {
   };
 };
 
-export const checkDbHealth = async (): Promise<{ ok: boolean; diagnostics: ReturnType<typeof getDatabaseDiagnostics> }> => {
+export const checkDbHealth = async (): Promise<{
+  ok: boolean;
+  diagnostics: ReturnType<typeof getDatabaseDiagnostics>;
+}> => {
   try {
     await ensureDatabaseReady();
     await db.execute(sql`SELECT 1`);
