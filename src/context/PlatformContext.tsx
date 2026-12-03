@@ -83,6 +83,7 @@ interface PlatformContextValue {
   route: string;
   navigate: (path: string) => void;
   isLoadingSession: boolean;
+  isBootstrappingSession: boolean;
   pendingLaunchRole: 'VENDOR' | 'LENDER_OFFICER' | 'PLATFORM_ADMIN' | null;
   isAuthenticated: boolean;
   user: SessionUser | null;
@@ -94,11 +95,14 @@ interface PlatformContextValue {
   institution: InstitutionRecord | null;
   institutionMember: SessionPayload['institutionMember'];
   notifications: NotificationRecord[];
+  lang: 'en' | 'hi';
+  setLang: (nextLang: 'en' | 'hi') => void;
   refreshSession: () => Promise<void>;
   refreshNotifications: () => Promise<void>;
   markNotificationRead: (id: string) => Promise<void>;
-  loginWithDemoRole: (role: 'VENDOR' | 'LENDER_OFFICER' | 'PLATFORM_ADMIN') => Promise<void>;
+  loginWithDemoRole: (role: 'VENDOR' | 'LENDER_OFFICER') => Promise<void>;
   loginWithGoogle: (preferredRole?: 'VENDOR' | 'LENDER_OFFICER' | 'PLATFORM_ADMIN') => Promise<void>;
+  loginWithAdminKey: (email: string, accessKey: string) => Promise<void>;
   applyAuthSession: (payload: SessionPayload, redirectRoute?: string) => void;
   logout: () => Promise<void>;
   dataRevision: number;
@@ -110,6 +114,10 @@ const PlatformContext = createContext<PlatformContextValue | null>(null);
 export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [route, setRoute] = useState<string>(() => window.location.pathname || '/');
   const [isLoadingSession, setIsLoadingSession] = useState<boolean>(false);
+  const [isBootstrappingSession, setIsBootstrappingSession] = useState<boolean>(() => {
+    const p = window.location.pathname || '/';
+    return p !== '/' && p !== '/login' && p !== '/signup' && p !== '/admin/login';
+  });
   const [pendingLaunchRole, setPendingLaunchRole] = useState<
     'VENDOR' | 'LENDER_OFFICER' | 'PLATFORM_ADMIN' | null
   >(null);
@@ -121,6 +129,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [institutionMember, setInstitutionMember] =
     useState<SessionPayload['institutionMember']>(null);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [lang, setLangState] = useState<'en' | 'hi'>('en');
   const [dataRevision, setDataRevision] = useState<number>(0);
   const usedFirebaseAuthRef = useRef<boolean>(false);
 
@@ -161,6 +170,9 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setBusinesses(payload.businesses || []);
       setInstitution(payload.institution);
       setInstitutionMember(payload.institutionMember);
+      if (payload.user.language === 'hi' || payload.user.language === 'en') {
+        setLangState(payload.user.language);
+      }
 
       setActiveBusinessIdState((prev) => {
         if (prev && payload.businesses.some((b) => b.id === prev)) return prev;
@@ -172,7 +184,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (redirectRoute) {
         navigate(redirectRoute);
       } else if (payload.user.role === 'PLATFORM_ADMIN') {
-        navigate('/admin/institutions');
+        navigate('/admin/overview');
       } else if (
         payload.user.role === 'LENDER_OFFICER' ||
         payload.user.role === 'LENDER_ADMIN'
@@ -199,6 +211,9 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setBusinesses(payload.businesses || []);
       setInstitution(payload.institution);
       setInstitutionMember(payload.institutionMember);
+      if (payload.user.language === 'hi' || payload.user.language === 'en') {
+        setLangState(payload.user.language);
+      }
       setActiveBusinessIdState((prev) => {
         if (prev && payload.businesses.some((b) => b.id === prev)) return prev;
         return payload.businesses[0]?.id || null;
@@ -210,7 +225,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [refreshNotifications]);
 
   const loginWithDemoRole = useCallback(
-    async (role: 'VENDOR' | 'LENDER_OFFICER' | 'PLATFORM_ADMIN') => {
+    async (role: 'VENDOR' | 'LENDER_OFFICER') => {
       setPendingLaunchRole(role);
       setIsLoadingSession(true);
       const startedAt = Date.now();
@@ -233,33 +248,37 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [applyAuthSession]
   );
 
+  const loginWithAdminKey = useCallback(
+    async (email: string, accessKey: string) => {
+      const payload = await apiRequest<SessionPayload>('/auth/admin-login', {
+        method: 'POST',
+        body: { email, accessKey },
+      });
+      applyAuthSession(payload);
+    },
+    [applyAuthSession]
+  );
+
   const loginWithGoogle = useCallback(
     async (preferredRole: 'VENDOR' | 'LENDER_OFFICER' | 'PLATFORM_ADMIN' = 'VENDOR') => {
-      setPendingLaunchRole(preferredRole);
-      setIsLoadingSession(true);
-      try {
-        const { signInWithGoogleAndGetIdToken } = await import('../lib/firebaseAuthClient');
-        const idToken = await signInWithGoogleAndGetIdToken();
-        usedFirebaseAuthRef.current = true;
-        const startedAt = Date.now();
-        const payload = await apiRequest<SessionPayload>('/auth/firebase-session', {
-          method: 'POST',
-          body: { idToken, preferredRole },
-        });
-        const elapsed = Date.now() - startedAt;
-        if (elapsed < 360) {
-          await new Promise((r) => window.setTimeout(r, 360 - elapsed));
-        }
-        applyAuthSession(payload);
-      } finally {
-        setIsLoadingSession(false);
-        setPendingLaunchRole(null);
-      }
+      const { signInWithGoogleAndGetIdToken } = await import('../lib/firebaseAuthClient');
+      const idToken = await signInWithGoogleAndGetIdToken();
+      usedFirebaseAuthRef.current = true;
+      const payload = await apiRequest<SessionPayload>('/auth/firebase-session', {
+        method: 'POST',
+        body: { idToken, preferredRole },
+      });
+      applyAuthSession(payload);
     },
     [applyAuthSession]
   );
 
   const logout = useCallback(async () => {
+    try {
+      await apiRequest('/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore cookie clear failure if offline
+    }
     setApiAccessToken(null);
     setUser(null);
     setVendor(null);
@@ -280,6 +299,16 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     navigate('/');
   }, [navigate]);
 
+  const setLang = useCallback(
+    (nextLang: 'en' | 'hi') => {
+      setLangState(nextLang);
+      if (user) {
+        void apiRequest('/profile', { method: 'PATCH', body: { language: nextLang } }).catch(() => {});
+      }
+    },
+    [user]
+  );
+
   const markNotificationRead = useCallback(async (id: string) => {
     await apiRequest(`/notifications/${id}/read`, { method: 'PATCH' });
     setNotifications((prev) =>
@@ -287,21 +316,48 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     );
   }, []);
 
-  // Support ?autostart=1 or ?demo=vendor|lender|admin for instant verification & onboarding bypass
+  // Restore HttpOnly cookie session on initial load or handle ?autostart / ?demo=vendor|lender
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const autostart = params.get('autostart');
     const demoRoleParam = params.get('demo');
-    if (autostart === '1' || demoRoleParam) {
-      const targetRole =
-        demoRoleParam === 'lender'
-          ? 'LENDER_OFFICER'
-          : demoRoleParam === 'admin'
-            ? 'PLATFORM_ADMIN'
-            : 'VENDOR';
-      void loginWithDemoRole(targetRole);
+    if (demoRoleParam === 'admin') {
+      setIsBootstrappingSession(false);
+      navigate('/admin/login');
+      return;
     }
-  }, [loginWithDemoRole]);
+    if (autostart === '1' || demoRoleParam === 'vendor' || demoRoleParam === 'lender') {
+      setIsBootstrappingSession(false);
+      const targetRole = demoRoleParam === 'lender' ? 'LENDER_OFFICER' : 'VENDOR';
+      void loginWithDemoRole(targetRole);
+      return;
+    }
+
+    let cancelled = false;
+    apiRequest<{ authenticated: boolean } & Partial<SessionPayload>>('/auth/session')
+      .then((payload) => {
+        if (cancelled || !payload?.authenticated || !payload.user) return;
+        setUser(payload.user);
+        setVendor(payload.vendor ?? null);
+        setBusinesses(payload.businesses || []);
+        setInstitution(payload.institution ?? null);
+        setInstitutionMember(payload.institutionMember ?? null);
+        if (payload.user.language === 'hi' || payload.user.language === 'en') {
+          setLangState(payload.user.language);
+        }
+        setActiveBusinessIdState(payload.businesses?.[0]?.id || null);
+        void refreshNotifications();
+      })
+      .catch(() => {
+        // No active session cookie — stay on current public/auth view
+      })
+      .finally(() => {
+        if (!cancelled) setIsBootstrappingSession(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [loginWithDemoRole, navigate, refreshNotifications]);
 
   const activeBusiness = businesses.find((b) => b.id === activeBusinessId) || businesses[0] || null;
 
@@ -311,6 +367,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         route,
         navigate,
         isLoadingSession,
+        isBootstrappingSession,
         pendingLaunchRole,
         isAuthenticated: Boolean(user),
         user,
@@ -325,11 +382,14 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         institution,
         institutionMember,
         notifications,
+        lang,
+        setLang,
         refreshSession,
         refreshNotifications,
         markNotificationRead,
         loginWithDemoRole,
         loginWithGoogle,
+        loginWithAdminKey,
         applyAuthSession,
         logout,
         dataRevision,

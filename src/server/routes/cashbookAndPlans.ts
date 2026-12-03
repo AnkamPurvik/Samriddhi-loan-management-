@@ -22,7 +22,7 @@ import {
   type AuthedRequest,
 } from '../services/sessionAuth.ts';
 import { rupeesToPaise, paiseToRupees, formatPaiseINR } from '../engine/financialEngine.ts';
-import { recomputeBusinessIntelligence, processOutboxBatchOnce } from '../worker/outboxWorker.ts';
+import { recomputeBusinessIntelligence, triggerOutboxProcessing } from '../worker/outboxWorker.ts';
 import { savePrivateObject, generateSignedDownloadUrl } from '../services/privateVault.ts';
 
 export const cashbookAndPlansRouter = Router();
@@ -280,10 +280,8 @@ cashbookAndPlansRouter.post('/transactions', requireAuth, async (req: AuthedRequ
       return inserted;
     });
 
-    // Trigger asynchronous outbox refresh in background (never blocks or rolls back committed tx!)
-    setImmediate(() => {
-      void processOutboxBatchOnce();
-    });
+    // Trigger outbox refresh (awaited in serverless, backgrounded on stateful Node)
+    await triggerOutboxProcessing();
 
     return res.status(201).json({ transaction: createdTx });
   } catch (err) {
@@ -367,9 +365,7 @@ cashbookAndPlansRouter.post(
         return rev;
       });
 
-      setImmediate(() => {
-        void processOutboxBatchOnce();
-      });
+      await triggerOutboxProcessing();
 
       return res.status(201).json({ reversal: reversalTx });
     } catch (err) {
@@ -502,7 +498,7 @@ cashbookAndPlansRouter.patch(
         return updated;
       });
 
-      setImmediate(() => void processOutboxBatchOnce());
+      await triggerOutboxProcessing();
       return res.json({ receivable: result });
     } catch (err) {
       console.error('PATCH /receivables/:id/mark-received error:', err);
@@ -633,7 +629,7 @@ cashbookAndPlansRouter.patch(
         return updated;
       });
 
-      setImmediate(() => void processOutboxBatchOnce());
+      await triggerOutboxProcessing();
       return res.json({ payable: result });
     } catch (err) {
       console.error('PATCH /payables/:id/mark-paid error:', err);
@@ -753,7 +749,7 @@ cashbookAndPlansRouter.post(
         return dc;
       });
 
-      setImmediate(() => void processOutboxBatchOnce());
+      await triggerOutboxProcessing();
       return res.status(201).json({ dailyClose: created });
     } catch (err) {
       console.error('POST /daily-close error:', err);
@@ -897,7 +893,7 @@ cashbookAndPlansRouter.post('/cash-plans', requireAuth, async (req: AuthedReques
       .where(eq(cashPlanLines.planId, savedPlan.id))
       .orderBy(asc(cashPlanLines.lineDate));
 
-    setImmediate(() => void processOutboxBatchOnce());
+    await triggerOutboxProcessing();
     return res.status(201).json({ plan: savedPlan, lines: savedLines, summary, intelligence });
   } catch (err) {
     console.error('POST /cash-plans error:', err);
@@ -939,13 +935,14 @@ cashbookAndPlansRouter.get(
       ];
 
       const fileName = `samriddhi-cashflow-${biz.businessName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${new Date().toISOString().slice(0, 10)}.csv`;
-      const saved = savePrivateObject({
+      const saved = await savePrivateObject({
         folder: 'exports',
         fileName,
         contentBuffer: Buffer.from(csvLines.join('\n'), 'utf8'),
+        contentType: 'text/csv',
       });
 
-      const signed = generateSignedDownloadUrl({
+      const signed = await generateSignedDownloadUrl({
         privateObjectKey: saved.privateObjectKey,
         actorUserId: req.authUser!.id,
         mimeType: 'text/csv',

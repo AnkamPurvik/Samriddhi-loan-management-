@@ -1,13 +1,13 @@
-import crypto from 'crypto';
+import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { eq, and } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import { users, businessMemberships, institutionMembers } from '../../db/schema.ts';
 import { adminAuth } from '../../lib/firebase-admin.ts';
 import { serverResponseCache } from './responseCache.ts';
+import { getSigningSecret } from './runtimeSecrets.ts';
 
-const SESSION_SIGNING_KEY =
-  process.env.SESSION_SIGNING_SECRET || crypto.randomBytes(32).toString('hex');
+export const SESSION_COOKIE_NAME = 'samriddhi_session';
 
 export interface AuthenticatedUser {
   id: string;
@@ -27,26 +27,94 @@ export interface AuthedRequest extends Request {
   institutionId?: string;
 }
 
-export function issueSessionToken(userId: string, role: string): string {
+export function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+
+export function extractRequestToken(req: Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice('Bearer '.length).trim();
+    if (bearer) return bearer;
+  }
+  const cookies = parseCookieHeader(req.headers.cookie);
+  if (cookies[SESSION_COOKIE_NAME]) {
+    return cookies[SESSION_COOKIE_NAME];
+  }
+  return null;
+}
+
+const shouldUseSecureCookie = (req: Request): boolean => {
+  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  if (proto === 'https' || req.secure) return true;
+  if (process.env.VERCEL === '1') return true;
+  return false;
+};
+
+export function setSessionCookie(req: Request, res: Response, token: string): void {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${60 * 60 * 12}`,
+  ];
+  if (shouldUseSecureCookie(req)) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+export function clearSessionCookie(req: Request, res: Response): void {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=0',
+  ];
+  if (shouldUseSecureCookie(req)) {
+    parts.push('Secure');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+export async function issueSessionToken(userId: string, role: string): Promise<string> {
+  const signingKey = await getSigningSecret('session');
   const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 12; // 12h session
   const payloadB64 = Buffer.from(JSON.stringify({ sub: userId, role, exp })).toString('base64url');
-  const sig = crypto
-    .createHmac('sha256', SESSION_SIGNING_KEY)
-    .update(payloadB64)
-    .digest('base64url');
+  const sig = crypto.createHmac('sha256', signingKey).update(payloadB64).digest('base64url');
   return `samriddhi.${payloadB64}.${sig}`;
 }
 
-export function verifySessionToken(token: string): { sub: string; role: string } | null {
+export async function verifySessionToken(
+  token: string,
+): Promise<{ sub: string; role: string } | null> {
   const parts = token.split('.');
   if (parts.length !== 3 || parts[0] !== 'samriddhi') return null;
   const [, payloadB64, sig] = parts;
+  const signingKey = await getSigningSecret('session');
   const expectedSig = crypto
-    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .createHmac('sha256', signingKey)
     .update(payloadB64)
     .digest('base64url');
   try {
-    if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) {
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
       return null;
     }
     const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
@@ -63,26 +131,23 @@ export function verifySessionToken(token: string): { sub: string; role: string }
   }
 }
 
-export function hashOtpCode(mobile: string, code: string): string {
-  return crypto
-    .createHmac('sha256', SESSION_SIGNING_KEY)
-    .update(`${mobile}:${code}`)
-    .digest('hex');
+export async function hashOtpCode(mobile: string, code: string): Promise<string> {
+  const signingKey = await getSigningSecret('session');
+  return crypto.createHmac('sha256', signingKey).update(`${mobile}:${code}`).digest('hex');
 }
 
 export const requireAuth = async (req: AuthedRequest, res: Response, next: NextFunction) => {
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ error: 'Unauthorized: Missing Bearer token.' });
+    const token = extractRequestToken(req);
+    if (!token) {
+      return res.status(401).json({ error: 'Unauthorized: Missing Bearer token or session cookie.' });
     }
-    const token = authHeader.slice('Bearer '.length).trim();
 
     let userId: string | null = null;
     let firebaseUid: string | null = null;
 
     if (token.startsWith('samriddhi.')) {
-      const verified = verifySessionToken(token);
+      const verified = await verifySessionToken(token);
       if (!verified) {
         return res.status(401).json({ error: 'Unauthorized: Invalid or expired session token.' });
       }

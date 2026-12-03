@@ -1,11 +1,31 @@
 import React, { useState, useEffect } from 'react';
-import { Building2, CheckCircle2, Lock, Plus, ShieldCheck, UserCog, X } from 'lucide-react';
+import {
+  Building2,
+  CheckCircle2,
+  Lock,
+  Plus,
+  ShieldCheck,
+  Store,
+  UserCog,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { usePlatform } from '../../context/PlatformContext';
-import { apiRequest } from '../../lib/apiClient';
+import { apiRequest, paiseToInputRupees } from '../../lib/apiClient';
+
+const DAYS_LIST = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
 
 export const VendorProfileV5: React.FC = () => {
-  const { user, vendor, businesses, activeBusinessId, setActiveBusinessId, refreshSession } =
-    usePlatform();
+  const {
+    user,
+    vendor,
+    businesses,
+    activeBusinessId,
+    activeBusiness,
+    setActiveBusinessId,
+    refreshSession,
+    bumpDataRevision,
+  } = usePlatform();
 
   const [fullName, setFullName] = useState(user?.fullName || '');
   const [language, setLanguage] = useState(user?.language || 'en');
@@ -38,6 +58,36 @@ export const VendorProfileV5: React.FC = () => {
   const [bizLocation, setBizLocation] = useState('');
   const [creatingBiz, setCreatingBiz] = useState(false);
 
+  // Active Business Settings & Opening Balances
+  const [editBizName, setEditBizName] = useState(activeBusiness?.businessName || '');
+  const [editBizType, setEditBizType] = useState(activeBusiness?.businessType || '');
+  const [editBizLocation, setEditBizLocation] = useState(activeBusiness?.location || '');
+  const [editOperatingDays, setEditOperatingDays] = useState<string[]>(
+    activeBusiness?.operatingDays || ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+  );
+  const [editOpeningCash, setEditOpeningCash] = useState(
+    activeBusiness ? String(paiseToInputRupees(activeBusiness.openingCashPaise)) : '0'
+  );
+  const [editOpeningBank, setEditOpeningBank] = useState(
+    activeBusiness ? String(paiseToInputRupees(activeBusiness.openingBankPaise)) : '0'
+  );
+  const [savingBizSettings, setSavingBizSettings] = useState(false);
+
+  useEffect(() => {
+    if (activeBusiness) {
+      setEditBizName(activeBusiness.businessName);
+      setEditBizType(activeBusiness.businessType);
+      setEditBizLocation(activeBusiness.location);
+      setEditOperatingDays(
+        Array.isArray(activeBusiness.operatingDays) && activeBusiness.operatingDays.length > 0
+          ? activeBusiness.operatingDays
+          : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+      );
+      setEditOpeningCash(String(paiseToInputRupees(activeBusiness.openingCashPaise)));
+      setEditOpeningBank(String(paiseToInputRupees(activeBusiness.openingBankPaise)));
+    }
+  }, [activeBusiness]);
+
   const [banner, setBanner] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -67,6 +117,51 @@ export const VendorProfileV5: React.FC = () => {
       });
     } finally {
       setSavingProfile(false);
+    }
+  };
+
+  const handleSaveActiveBusinessSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeBusinessId || !activeBusiness) return;
+    if (editOperatingDays.length === 0) {
+      setBanner({ tone: 'err', text: 'Select at least one operating day.' });
+      return;
+    }
+    setSavingBizSettings(true);
+    setBanner(null);
+    try {
+      await apiRequest(`/businesses/${activeBusinessId}`, {
+        method: 'PATCH',
+        body: {
+          businessName: editBizName.trim(),
+          businessType: editBizType.trim(),
+          location: editBizLocation.trim() || 'India',
+          operatingDays: editOperatingDays,
+        },
+      });
+      await apiRequest('/cashbook/opening', {
+        method: 'POST',
+        body: {
+          businessId: activeBusinessId,
+          openingCashRupees: Math.max(0, Number(editOpeningCash) || 0),
+          openingBankRupees: Math.max(0, Number(editOpeningBank) || 0),
+          startDate: activeBusiness.openingDate || new Date().toISOString().slice(0, 10),
+          sourceLabel: 'Updated in Business Settings',
+        },
+      });
+      await refreshSession();
+      bumpDataRevision();
+      setBanner({
+        tone: 'ok',
+        text: 'Active shop details, operating days, and opening balances updated.',
+      });
+    } catch (err) {
+      setBanner({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Failed to update business settings.',
+      });
+    } finally {
+      setSavingBizSettings(false);
     }
   };
 
@@ -322,6 +417,110 @@ export const VendorProfileV5: React.FC = () => {
               })}
             </div>
           </div>
+
+          {activeBusiness && (
+            <form
+              onSubmit={handleSaveActiveBusinessSettings}
+              className="bg-surface-container-lowest border border-outline-border rounded-[20px] p-6 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)] space-y-4"
+            >
+              <div className="flex items-center gap-2.5 pb-3 border-b border-outline-border">
+                <div className="w-9 h-9 rounded-xl bg-secondary-fixed text-secondary flex items-center justify-center">
+                  <Store className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-sm font-bold text-on-surface">
+                    Active Shop &amp; Opening Liquidity Settings
+                  </h3>
+                  <p className="text-xs text-on-surface-variant">
+                    Adjust physical cash drawer, bank opening float, and operating schedule
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-on-surface-variant mb-1">
+                    Shop Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editBizName}
+                    onChange={(e) => setEditBizName(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 text-sm bg-surface-container-low border border-outline-border rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-on-surface-variant mb-1">
+                    Location / Market
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editBizLocation}
+                    onChange={(e) => setEditBizLocation(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 text-sm bg-surface-container-low border border-outline-border rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-on-surface-variant mb-1 inline-flex items-center gap-1">
+                    <Wallet className="w-3.5 h-3.5 text-primary-container" /> Opening Cash Drawer (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editOpeningCash}
+                    onChange={(e) => setEditOpeningCash(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 text-sm tabular-nums bg-surface-container-low border border-outline-border rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-on-surface-variant mb-1">
+                    Opening Bank / UPI Float (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editOpeningBank}
+                    onChange={(e) => setEditOpeningBank(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 text-sm tabular-nums bg-surface-container-low border border-outline-border rounded-xl"
+                  />
+                </div>
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-on-surface-variant mb-2">Operating Days</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {DAYS_LIST.map((day) => {
+                    const selected = editOperatingDays.includes(day);
+                    return (
+                      <button
+                        key={day}
+                        type="button"
+                        onClick={() =>
+                          setEditOperatingDays((prev) =>
+                            prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]
+                          )
+                        }
+                        className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors ${
+                          selected
+                            ? 'bg-primary-container text-on-primary'
+                            : 'bg-surface-container-low text-on-surface-variant hover:bg-surface-container'
+                        }`}
+                      >
+                        {day}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={savingBizSettings}
+                className="w-full min-h-[42px] py-2 text-xs font-semibold text-on-primary bg-primary-container hover:bg-primary-deep rounded-full transition-colors disabled:opacity-60"
+              >
+                {savingBizSettings ? 'Updating Shop Settings...' : 'Save Shop & Opening Liquidity'}
+              </button>
+            </form>
+          )}
 
           <div className="bg-surface-container-lowest border border-outline-border rounded-[20px] p-6 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)]">
             <h3 className="font-display text-sm font-bold text-on-surface mb-4 flex items-center gap-1.5">

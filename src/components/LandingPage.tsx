@@ -32,7 +32,7 @@ import { usePlatform } from '../context/PlatformContext';
 import { HELP_TOOLTIPS, HelpTooltip } from './HelpTooltip';
 import { ensureDevanagariFontLoaded } from '../utils/loadHindiFont';
 
-type DemoRoleKey = 'VENDOR' | 'LENDER_OFFICER' | 'PLATFORM_ADMIN';
+type DemoRoleKey = 'VENDOR' | 'LENDER_OFFICER';
 
 export const LandingPage: React.FC = () => {
   const { navigate, loginWithDemoRole, isAuthenticated, user } = usePlatform();
@@ -292,7 +292,6 @@ export const LandingPage: React.FC = () => {
                         [
                           { id: 'VENDOR', label: 'Vendor' },
                           { id: 'LENDER_OFFICER', label: 'Lender officer' },
-                          { id: 'PLATFORM_ADMIN', label: 'Platform admin' },
                         ] as const
                       ).map((item) => {
                         const isActive = activeDemoRole === item.id;
@@ -1215,6 +1214,13 @@ export const LandingPage: React.FC = () => {
                 className="hover:text-midnight-text-primary transition-colors"
               >
                 Create account
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/admin/login')}
+                className="hover:text-midnight-text-primary transition-colors"
+              >
+                Admin portal
               </button>
             </div>
           </div>

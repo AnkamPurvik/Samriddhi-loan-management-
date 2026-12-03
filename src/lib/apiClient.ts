@@ -43,6 +43,7 @@ export async function apiRequest<T>(
   const res = await fetch(`/api/v1${path}`, {
     method: options?.method || 'GET',
     headers,
+    credentials: 'include',
     body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
 

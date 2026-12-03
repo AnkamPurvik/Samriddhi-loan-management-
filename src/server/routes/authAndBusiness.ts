@@ -15,15 +15,29 @@ import {
   auditLogs,
   transactions,
   dataSources,
+  authorizedAdmins,
+  supportTickets,
 } from '../../db/schema.ts';
 import { adminAuth } from '../../lib/firebase-admin.ts';
 import {
   requireAuth,
   issueSessionToken,
+  verifySessionToken,
+  extractRequestToken,
   hashOtpCode,
   assertBusinessAccess,
+  setSessionCookie,
+  clearSessionCookie,
   type AuthedRequest,
 } from '../services/sessionAuth.ts';
+import {
+  isAuthorizedAdminEmail,
+  hasAnyAuthorizedAdminAllowlist,
+  isAdminAccessKeyConfigured,
+  verifyAdminAccessKey,
+  normalizeAdminEmail,
+} from '../services/adminAccess.ts';
+import { serverResponseCache } from '../services/responseCache.ts';
 import { DEMO_MOBILES, ensureDemoDataSeeded } from '../services/seedService.ts';
 import { rupeesToPaise } from '../engine/financialEngine.ts';
 import { recomputeBusinessIntelligence } from '../worker/outboxWorker.ts';
@@ -104,7 +118,7 @@ authAndBusinessRouter.post('/auth/register', async (req, res) => {
     }
     const mobile = parsed.data.mobile;
     const otpCode = String(crypto.randomInt(100000, 999999));
-    const codeHash = hashOtpCode(mobile, otpCode);
+    const codeHash = await hashOtpCode(mobile, otpCode);
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
     await db.insert(otpVerifications).values({
@@ -152,7 +166,7 @@ authAndBusinessRouter.post('/auth/verify-otp', async (req, res) => {
       return res.status(400).json({ error: 'Mobile number and 6-digit OTP code are required.' });
     }
     const { mobile, code } = parsed.data;
-    const expectedHash = hashOtpCode(mobile, code);
+    const expectedHash = await hashOtpCode(mobile, code);
 
     const otpRows = await db
       .select()
@@ -194,7 +208,8 @@ authAndBusinessRouter.post('/auth/verify-otp', async (req, res) => {
         .returning();
     }
 
-    const token = issueSessionToken(user.id, user.role);
+    const token = await issueSessionToken(user.id, user.role);
+    setSessionCookie(req, res, token);
     const session = await buildSessionPayload(user.id);
     return res.json({ token, ...session });
   } catch (err) {
@@ -211,7 +226,6 @@ const firebaseSessionSchema = z.object({
 
 authAndBusinessRouter.post('/auth/firebase-session', async (req, res) => {
   try {
-    await ensureDemoDataSeeded();
     const parsed = firebaseSessionSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Valid Firebase ID token is required.' });
@@ -219,11 +233,35 @@ authAndBusinessRouter.post('/auth/firebase-session', async (req, res) => {
 
     const decoded = await adminAuth.verifyIdToken(parsed.data.idToken);
     const uid = decoded.uid;
-    const email = decoded.email || `${uid}@samriddhi.local`;
+    const rawEmail = decoded.email || '';
+    const email = rawEmail ? normalizeAdminEmail(rawEmail) : `${uid}@samriddhi.local`;
     const fullName = decoded.name || email.split('@')[0] || 'Samriddhi User';
     const requestedRole = parsed.data.preferredRole || 'VENDOR';
 
-    // Upsert user safely on firebaseUid
+    // Strict admin gate: public users NEVER self-enroll or elevate into PLATFORM_ADMIN
+    if (requestedRole === 'PLATFORM_ADMIN') {
+      const emailVerified = Boolean(decoded.email_verified);
+      const isAllowed = emailVerified && (await isAuthorizedAdminEmail(rawEmail));
+      if (!isAllowed) {
+        await db.insert(auditLogs).values({
+          actorUserId: null,
+          actorName: fullName,
+          actorRole: 'ANONYMOUS',
+          action: 'ADMIN_LOGIN_DENIED',
+          entityType: 'SECURITY',
+          entityId: rawEmail || uid,
+          isPrivilegedAccess: true,
+          privilegedReason: 'Unauthorized Google Admin sign-in attempt',
+          metadata: { email: rawEmail || null, emailVerified, uid },
+        });
+        return res.status(403).json({
+          error:
+            'Access denied: Your Google account is not on the authorized Platform Admin allowlist.',
+        });
+      }
+    }
+
+    // Upsert user safely on firebaseUid — fresh accounts start clean with zero dummy mobile/institution data
     const existing = await db.select().from(users).where(eq(users.firebaseUid, uid)).limit(1);
     let user = existing[0];
 
@@ -233,11 +271,12 @@ authAndBusinessRouter.post('/auth/firebase-session', async (req, res) => {
         .values({
           firebaseUid: uid,
           email,
-          mobile: '+91 90000 00000',
+          mobile: '',
           fullName,
           role: requestedRole,
           status: 'ACTIVE',
           language: 'en',
+          isDemo: false,
         })
         .onConflictDoUpdate({
           target: users.firebaseUid,
@@ -246,49 +285,49 @@ authAndBusinessRouter.post('/auth/firebase-session', async (req, res) => {
         .returning();
       user = inserted;
 
-      // If signing in as Lender Officer, attach to active demo institution so workspace works out of the box
-      if (requestedRole === 'LENDER_OFFICER') {
-        const [inst] = await db.select().from(institutions).limit(1);
-        if (inst) {
-          await db
-            .insert(institutionMembers)
-            .values({
-              institutionId: inst.id,
-              userId: user.id,
-              designation: 'Credit Officer',
-              memberRole: 'LENDER_OFFICER',
-              badgeCode: 'MFI',
-            })
-            .onConflictDoNothing();
-        }
+      if (requestedRole === 'PLATFORM_ADMIN') {
+        await db.insert(auditLogs).values({
+          actorUserId: user.id,
+          actorName: user.fullName,
+          actorRole: 'PLATFORM_ADMIN',
+          action: 'ADMIN_LOGIN_GRANTED',
+          entityType: 'SECURITY',
+          entityId: email,
+          isPrivilegedAccess: true,
+          privilegedReason: 'Authorized Google Admin sign-in',
+        });
       }
     } else if (parsed.data.preferredRole && parsed.data.preferredRole !== user.role) {
-      // Allow switching role if requested explicitly during login screen selection
-      const [updated] = await db
-        .update(users)
-        .set({ role: parsed.data.preferredRole, updatedAt: new Date() })
-        .where(eq(users.id, user.id))
-        .returning();
-      user = updated;
-
-      if (parsed.data.preferredRole === 'LENDER_OFFICER') {
-        const [inst] = await db.select().from(institutions).limit(1);
-        if (inst) {
-          await db
-            .insert(institutionMembers)
-            .values({
-              institutionId: inst.id,
-              userId: user.id,
-              designation: 'Credit Officer',
-              memberRole: 'LENDER_OFFICER',
-              badgeCode: 'MFI',
-            })
-            .onConflictDoNothing();
-        }
+      // Allow switching between VENDOR and LENDER_OFFICER (and PLATFORM_ADMIN only if already authorized)
+      if (parsed.data.preferredRole === 'PLATFORM_ADMIN') {
+        // Already validated above
+        const [updated] = await db
+          .update(users)
+          .set({ role: 'PLATFORM_ADMIN', email, updatedAt: new Date() })
+          .where(eq(users.id, user.id))
+          .returning();
+        user = updated;
+      } else {
+        const [updated] = await db
+          .update(users)
+          .set({ role: parsed.data.preferredRole, updatedAt: new Date() })
+          .where(eq(users.id, user.id))
+          .returning();
+        user = updated;
+      }
+      serverResponseCache.invalidateTag(`user:${user.id}`);
+    } else if (user.role === 'PLATFORM_ADMIN') {
+      // Existing admin signing back in: re-verify authorization so revoked admins cannot re-enter
+      const stillAllowed = Boolean(decoded.email_verified) && (await isAuthorizedAdminEmail(rawEmail || user.email));
+      if (!stillAllowed) {
+        return res.status(403).json({
+          error: 'Access denied: Platform Admin privileges for this email have been revoked or are not allowlisted.',
+        });
       }
     }
 
-    const token = issueSessionToken(user.id, user.role);
+    const token = await issueSessionToken(user.id, user.role);
+    setSessionCookie(req, res, token);
     const session = await buildSessionPayload(user.id);
     return res.json({ token, ...session });
   } catch (err) {
@@ -297,9 +336,147 @@ authAndBusinessRouter.post('/auth/firebase-session', async (req, res) => {
   }
 });
 
-// 4. POST /api/v1/auth/demo-session (Deterministic Demo Workspace Login for Vendor / Lender / Admin)
+// 3b. GET /api/v1/auth/admin-status & POST /api/v1/auth/admin-login (Authorized Platform Admin Portal)
+authAndBusinessRouter.get('/auth/admin-status', async (_req, res) => {
+  try {
+    const allowlistConfigured = await hasAnyAuthorizedAdminAllowlist();
+    return res.json({
+      keyAuthEnabled: isAdminAccessKeyConfigured(),
+      allowlistConfigured,
+    });
+  } catch {
+    return res.json({ keyAuthEnabled: false, allowlistConfigured: false });
+  }
+});
+
+const adminLoginSchema = z.object({
+  email: z.string().trim().email(),
+  accessKey: z.string().min(6).max(200),
+});
+
+authAndBusinessRouter.post('/auth/admin-login', async (req, res) => {
+  try {
+    const parsed = adminLoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Valid administrator email and access key are required.' });
+    }
+
+    const email = normalizeAdminEmail(parsed.data.email);
+    const accessKey = parsed.data.accessKey;
+
+    if (!isAdminAccessKeyConfigured()) {
+      await db.insert(auditLogs).values({
+        actorUserId: null,
+        actorName: email,
+        actorRole: 'ANONYMOUS',
+        action: 'ADMIN_LOGIN_DENIED',
+        entityType: 'SECURITY',
+        entityId: email,
+        isPrivilegedAccess: true,
+        privilegedReason: 'Admin key login attempted while ADMIN_ACCESS_KEY is unset',
+      });
+      return res.status(403).json({
+        error:
+          'Server admin passkey login is not configured. Sign in with an allowlisted Google account or configure ADMIN_ACCESS_KEY and ADMIN_ALLOWED_EMAILS.',
+      });
+    }
+
+    if (!verifyAdminAccessKey(accessKey)) {
+      await db.insert(auditLogs).values({
+        actorUserId: null,
+        actorName: email,
+        actorRole: 'ANONYMOUS',
+        action: 'ADMIN_LOGIN_DENIED',
+        entityType: 'SECURITY',
+        entityId: email,
+        isPrivilegedAccess: true,
+        privilegedReason: 'Invalid administrator access key provided',
+      });
+      return res.status(403).json({ error: 'Invalid administrator access key.' });
+    }
+
+    const hasAllowlist = await hasAnyAuthorizedAdminAllowlist();
+    if (hasAllowlist && !(await isAuthorizedAdminEmail(email))) {
+      await db.insert(auditLogs).values({
+        actorUserId: null,
+        actorName: email,
+        actorRole: 'ANONYMOUS',
+        action: 'ADMIN_LOGIN_DENIED',
+        entityType: 'SECURITY',
+        entityId: email,
+        isPrivilegedAccess: true,
+        privilegedReason: 'Admin passkey valid but email missing from allowlist',
+      });
+      return res.status(403).json({
+        error: 'Access denied: Email is not listed in authorized administrators.',
+      });
+    }
+
+    // Bootstrap email into authorized_admins if no allowlist existed yet
+    if (!hasAllowlist) {
+      await db
+        .insert(authorizedAdmins)
+        .values({
+          email,
+          fullName: email.split('@')[0],
+          note: 'Bootstrapped via server ADMIN_ACCESS_KEY',
+          isActive: true,
+        })
+        .onConflictDoNothing();
+    }
+
+    let [adminUser] = await db
+      .select()
+      .from(users)
+      .where(and(eq(users.email, email), eq(users.isDemo, false)))
+      .limit(1);
+
+    if (!adminUser) {
+      [adminUser] = await db
+        .insert(users)
+        .values({
+          email,
+          mobile: '',
+          fullName: email.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
+          role: 'PLATFORM_ADMIN',
+          status: 'ACTIVE',
+          language: 'en',
+          isDemo: false,
+        })
+        .returning();
+    } else if (adminUser.role !== 'PLATFORM_ADMIN') {
+      [adminUser] = await db
+        .update(users)
+        .set({ role: 'PLATFORM_ADMIN', status: 'ACTIVE', updatedAt: new Date() })
+        .where(eq(users.id, adminUser.id))
+        .returning();
+      serverResponseCache.invalidateTag(`user:${adminUser.id}`);
+    }
+
+    await db.insert(auditLogs).values({
+      actorUserId: adminUser.id,
+      actorName: adminUser.fullName,
+      actorRole: 'PLATFORM_ADMIN',
+      action: 'ADMIN_LOGIN_GRANTED',
+      entityType: 'SECURITY',
+      entityId: email,
+      isPrivilegedAccess: true,
+      privilegedReason: 'Authenticated via verified administrator passkey',
+    });
+
+    const token = await issueSessionToken(adminUser.id, adminUser.role);
+    setSessionCookie(req, res, token);
+    const session = await buildSessionPayload(adminUser.id);
+    return res.json({ token, ...session });
+  } catch (err) {
+    console.error('auth/admin-login error:', err);
+    return res.status(500).json({ error: 'Administrator verification failed.' });
+  }
+});
+
+// 4. POST /api/v1/auth/demo-session (Interactive Showcase Workspace Login for Vendor / Lender ONLY)
 const demoSessionSchema = z.object({
-  role: z.enum(['VENDOR', 'LENDER_OFFICER', 'PLATFORM_ADMIN']),
+  role: z.enum(['VENDOR', 'LENDER_OFFICER']),
 });
 
 authAndBusinessRouter.post('/auth/demo-session', async (req, res) => {
@@ -307,22 +484,19 @@ authAndBusinessRouter.post('/auth/demo-session', async (req, res) => {
     await ensureDemoDataSeeded();
     const parsed = demoSessionSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Valid demo role is required.' });
+      return res.status(400).json({ error: 'Demo mode supports only Vendor and Lender showcases.' });
     }
 
     const mobileTarget =
-      parsed.data.role === 'VENDOR'
-        ? DEMO_MOBILES.VENDOR
-        : parsed.data.role === 'LENDER_OFFICER'
-          ? DEMO_MOBILES.LENDER
-          : DEMO_MOBILES.ADMIN;
+      parsed.data.role === 'VENDOR' ? DEMO_MOBILES.VENDOR : DEMO_MOBILES.LENDER;
 
     const [user] = await db.select().from(users).where(eq(users.mobile, mobileTarget)).limit(1);
     if (!user) {
       return res.status(404).json({ error: 'Demo user not initialized.' });
     }
 
-    const token = issueSessionToken(user.id, user.role);
+    const token = await issueSessionToken(user.id, user.role);
+    setSessionCookie(req, res, token);
     const session = await buildSessionPayload(user.id);
     return res.json({ token, ...session });
   } catch (err) {
@@ -331,7 +505,45 @@ authAndBusinessRouter.post('/auth/demo-session', async (req, res) => {
   }
 });
 
-// 5. GET /api/v1/auth/me
+// 4b. POST /api/v1/auth/logout
+authAndBusinessRouter.post('/auth/logout', (req, res) => {
+  clearSessionCookie(req, res);
+  return res.json({ ok: true });
+});
+
+// 5. GET /api/v1/auth/session (Non-throwing cookie/token bootstrap probe) & GET /api/v1/auth/me
+authAndBusinessRouter.get('/auth/session', async (req, res) => {
+  try {
+    const token = extractRequestToken(req);
+    if (!token) {
+      return res.json({ authenticated: false, user: null });
+    }
+    let userId: string | null = null;
+    if (token.startsWith('samriddhi.')) {
+      const verified = await verifySessionToken(token);
+      userId = verified?.sub || null;
+    } else {
+      const decoded = await adminAuth.verifyIdToken(token);
+      const rows = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.firebaseUid, decoded.uid))
+        .limit(1);
+      userId = rows[0]?.id || null;
+    }
+    if (!userId) {
+      return res.json({ authenticated: false, user: null });
+    }
+    const session = await buildSessionPayload(userId);
+    if (!session || session.user.status === 'SUSPENDED') {
+      return res.json({ authenticated: false, user: null });
+    }
+    return res.json({ authenticated: true, ...session });
+  } catch {
+    return res.json({ authenticated: false, user: null });
+  }
+});
+
 authAndBusinessRouter.get('/auth/me', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const session = await buildSessionPayload(req.authUser!.id);
@@ -346,7 +558,7 @@ authAndBusinessRouter.get('/auth/me', requireAuth, async (req: AuthedRequest, re
 const profilePatchSchema = z.object({
   fullName: z.string().trim().min(2).max(120).optional(),
   email: z.string().trim().email().optional().or(z.literal('')),
-  mobile: z.string().trim().min(8).max(20).optional(),
+  mobile: z.string().trim().min(8).max(20).optional().or(z.literal('')),
   language: z.enum(['en', 'hi', 'mr', 'ta', 'te']).optional(),
   accessibilityPrefs: z
     .object({
@@ -374,7 +586,7 @@ authAndBusinessRouter.patch('/profile', requireAuth, async (req: AuthedRequest, 
       .set({
         ...(data.fullName ? { fullName: data.fullName } : {}),
         ...(data.email !== undefined ? { email: data.email || null } : {}),
-        ...(data.mobile ? { mobile: data.mobile } : {}),
+        ...(data.mobile !== undefined ? { mobile: data.mobile } : {}),
         ...(data.language ? { language: data.language } : {}),
         ...(data.accessibilityPrefs ? { accessibilityPrefs: data.accessibilityPrefs } : {}),
         updatedAt: new Date(),
@@ -409,6 +621,7 @@ authAndBusinessRouter.patch('/profile', requireAuth, async (req: AuthedRequest, 
       }
     }
 
+    serverResponseCache.invalidateTag(`user:${uid}`);
     const session = await buildSessionPayload(uid);
     return res.json(session);
   } catch (err) {
@@ -531,6 +744,141 @@ authAndBusinessRouter.get('/businesses', requireAuth, async (req: AuthedRequest,
   } catch (err) {
     console.error('GET /businesses error:', err);
     return res.status(500).json({ error: 'Failed to load businesses.' });
+  }
+});
+
+const patchBusinessSchema = z.object({
+  businessName: z.string().trim().min(2).max(120).optional(),
+  businessType: z.string().trim().min(2).max(80).optional(),
+  location: z.string().trim().min(2).max(120).optional(),
+  operatingDays: z.array(z.string()).min(1).max(7).optional(),
+  operatingYears: z.number().int().min(0).max(60).optional(),
+});
+
+authAndBusinessRouter.patch('/businesses/:businessId', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const { businessId } = req.params;
+    const hasAccess = await assertBusinessAccess(req.authUser!.id, businessId);
+    if (!hasAccess) {
+      return res.status(403).json({ error: 'Forbidden: No membership on this business.' });
+    }
+    const parsed = patchBusinessSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid business profile fields.' });
+    }
+    const data = parsed.data;
+    const [updated] = await db
+      .update(businesses)
+      .set({
+        ...(data.businessName ? { businessName: data.businessName } : {}),
+        ...(data.businessType ? { businessType: data.businessType } : {}),
+        ...(data.location ? { location: data.location } : {}),
+        ...(data.operatingDays
+          ? { operatingDays: data.operatingDays, operatingDaysPerWeek: data.operatingDays.length }
+          : {}),
+        ...(data.operatingYears !== undefined ? { operatingYears: data.operatingYears } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(businesses.id, businessId))
+      .returning();
+
+    const session = await buildSessionPayload(req.authUser!.id);
+    return res.json({ business: updated, ...session });
+  } catch (err) {
+    console.error('PATCH /businesses/:businessId error:', err);
+    return res.status(500).json({ error: 'Failed to update business profile.' });
+  }
+});
+
+// Self-service clean institution setup for newly registered LENDER_OFFICER accounts
+const createLenderInstitutionSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  registrationCode: z.string().trim().min(3).max(60),
+  location: z.string().trim().min(2).max(120),
+  designation: z.string().trim().min(2).max(80).default('Credit Officer'),
+});
+
+authAndBusinessRouter.post('/lender/institution', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    if (req.authUser!.role !== 'LENDER_OFFICER' && req.authUser!.role !== 'LENDER_ADMIN') {
+      return res.status(403).json({ error: 'Forbidden: Lender role required.' });
+    }
+    const parsed = createLenderInstitutionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Valid institution name, registration code, and location are required.' });
+    }
+
+    const existingMember = await db
+      .select()
+      .from(institutionMembers)
+      .where(eq(institutionMembers.userId, req.authUser!.id))
+      .limit(1);
+    if (existingMember.length > 0) {
+      return res.status(409).json({ error: 'Account is already assigned to an institution.' });
+    }
+
+    const [createdInst] = await db
+      .insert(institutions)
+      .values({
+        name: parsed.data.name,
+        registrationCode: parsed.data.registrationCode.toUpperCase(),
+        location: parsed.data.location,
+        status: 'ACTIVE',
+        isDemo: false,
+      })
+      .returning();
+
+    await db.insert(institutionMembers).values({
+      institutionId: createdInst.id,
+      userId: req.authUser!.id,
+      designation: parsed.data.designation,
+      memberRole: 'LENDER_ADMIN',
+      badgeCode: 'LND',
+    });
+
+    serverResponseCache.invalidateTag(`user:${req.authUser!.id}`);
+    serverResponseCache.invalidateTag('institutions:public');
+    const session = await buildSessionPayload(req.authUser!.id);
+    return res.status(201).json({ institution: createdInst, ...session });
+  } catch (err: unknown) {
+    console.error('POST /lender/institution error:', err);
+    return res.status(500).json({ error: 'Could not register lending institution (check registration code uniqueness).' });
+  }
+});
+
+// Self-service support ticket submission for Vendors and Lenders
+const createSupportTicketSchema = z.object({
+  businessId: z.string().uuid().optional(),
+  subject: z.string().trim().min(4).max(160),
+  description: z.string().trim().min(6).max(2000),
+  category: z.enum(['RECONCILIATION', 'CONSENT', 'ACCOUNT', 'TECHNICAL']).default('ACCOUNT'),
+  priority: z.enum(['LOW', 'MEDIUM', 'HIGH']).default('MEDIUM'),
+});
+
+authAndBusinessRouter.post('/support-tickets', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const parsed = createSupportTicketSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Subject (4+ chars) and details (6+ chars) are required.' });
+    }
+    const [ticket] = await db
+      .insert(supportTickets)
+      .values({
+        reporterUserId: req.authUser!.id,
+        businessId: parsed.data.businessId || null,
+        reporterName: req.authUser!.fullName,
+        subject: parsed.data.subject,
+        description: parsed.data.description,
+        category: parsed.data.category,
+        priority: parsed.data.priority,
+        status: 'OPEN',
+      })
+      .returning();
+
+    return res.status(201).json({ ticket });
+  } catch (err) {
+    console.error('POST /support-tickets error:', err);
+    return res.status(500).json({ error: 'Failed to submit support ticket.' });
   }
 });
 

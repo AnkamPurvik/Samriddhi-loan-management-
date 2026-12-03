@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { eq, desc, asc, and, isNull, inArray } from 'drizzle-orm';
 import crypto from 'crypto';
-import { db } from '../../db/index.ts';
+import { db, getDatabaseDiagnostics } from '../../db/index.ts';
 import {
   users,
   vendors,
@@ -27,7 +27,13 @@ import {
   supportTickets,
   financialSummaries,
   riskAssessments,
+  authorizedAdmins,
 } from '../../db/schema.ts';
+import {
+  getEnvAuthorizedAdminEmails,
+  isAdminAccessKeyConfigured,
+  normalizeAdminEmail,
+} from '../services/adminAccess.ts';
 import {
   requireAuth,
   requireRole,
@@ -40,7 +46,11 @@ import {
   generateAmortizationSchedulePaise,
   evaluatePaymentMatch,
 } from '../engine/financialEngine.ts';
-import { recomputeBusinessIntelligence, processOutboxBatchOnce } from '../worker/outboxWorker.ts';
+import {
+  recomputeBusinessIntelligence,
+  processOutboxBatchOnce,
+  triggerOutboxProcessing,
+} from '../worker/outboxWorker.ts';
 import { resetDemoData } from '../services/seedService.ts';
 import { serverResponseCache } from '../services/responseCache.ts';
 
@@ -1336,7 +1346,7 @@ consentLenderAdminRouter.patch(
       });
 
       invalidateInstitutionLenderCache(instId);
-      setImmediate(() => void processOutboxBatchOnce());
+      await triggerOutboxProcessing();
       return res.json({ application: result });
     } catch (err) {
       console.error('PATCH /lender/applications/:id/status error:', err);
@@ -1628,7 +1638,7 @@ consentLenderAdminRouter.post(
       });
 
       invalidateInstitutionLenderCache(loan.institutionId);
-      setImmediate(() => void processOutboxBatchOnce());
+      await triggerOutboxProcessing();
       return res.json({ payment: resolved, match });
     } catch (err) {
       console.error('POST /lender/reconciliation/:paymentId/resolve error:', err);
@@ -1891,26 +1901,272 @@ consentLenderAdminRouter.get(
 // ============================================================================
 
 consentLenderAdminRouter.get(
+  '/admin/overview',
+  requireAuth,
+  requireRole('PLATFORM_ADMIN'),
+  async (_req, res) => {
+    try {
+      const [
+        allUsers,
+        allInsts,
+        allLoans,
+        allApps,
+        allTickets,
+        allOutbox,
+        recentLogs,
+        dbAllowedAdmins,
+      ] = await Promise.all([
+        db.select({ id: users.id, role: users.role, status: users.status, isDemo: users.isDemo }).from(users),
+        db.select({ id: institutions.id, status: institutions.status }).from(institutions),
+        db.select({ id: loans.id, status: loans.status, outstandingPrincipalPaise: loans.outstandingPrincipalPaise }).from(loans),
+        db.select({ id: loanApplications.id, status: loanApplications.status }).from(loanApplications),
+        db.select({ id: supportTickets.id, status: supportTickets.status, priority: supportTickets.priority }).from(supportTickets),
+        db.select({ id: outboxEvents.id, state: outboxEvents.state }).from(outboxEvents),
+        db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(25),
+        db.select().from(authorizedAdmins).where(eq(authorizedAdmins.isActive, true)),
+      ]);
+
+      return res.json({
+        generatedAt: new Date().toISOString(),
+        kpis: {
+          usersTotal: allUsers.length,
+          realUsersCount: allUsers.filter((u) => !u.isDemo).length,
+          vendorsCount: allUsers.filter((u) => u.role === 'VENDOR').length,
+          lendersCount: allUsers.filter((u) => u.role === 'LENDER_OFFICER' || u.role === 'LENDER_ADMIN').length,
+          adminsCount: allUsers.filter((u) => u.role === 'PLATFORM_ADMIN').length,
+          suspendedUsersCount: allUsers.filter((u) => u.status === 'SUSPENDED').length,
+          institutionsActive: allInsts.filter((i) => i.status === 'ACTIVE').length,
+          institutionsTotal: allInsts.length,
+          loansDisbursed: allLoans.filter((l) => l.status === 'DISBURSED').length,
+          outstandingPortfolioPaise: allLoans
+            .filter((l) => l.status === 'DISBURSED')
+            .reduce((acc, l) => acc + l.outstandingPrincipalPaise, 0),
+          applicationsOpen: allApps.filter((a) => !['APPROVED', 'REJECTED', 'DISBURSED'].includes(a.status)).length,
+          ticketsOpen: allTickets.filter((t) => t.status !== 'RESOLVED').length,
+          ticketsHighPriority: allTickets.filter((t) => t.status !== 'RESOLVED' && t.priority === 'HIGH').length,
+          outboxPending: allOutbox.filter((o) => o.state === 'PENDING').length,
+          outboxFailed: allOutbox.filter((o) => o.state === 'FAILED').length,
+          privilegedEventsCount: recentLogs.filter((l) => l.isPrivilegedAccess).length,
+        },
+        recentAuditLogs: recentLogs,
+        databaseDiagnostics: getDatabaseDiagnostics(),
+        securityConfig: {
+          keyAuthEnabled: isAdminAccessKeyConfigured(),
+          envAllowedEmails: getEnvAuthorizedAdminEmails(),
+          dbAllowedCount: dbAllowedAdmins.length,
+        },
+      });
+    } catch (err) {
+      console.error('GET /admin/overview error:', err);
+      return res.status(500).json({ error: 'Failed to load admin overview.' });
+    }
+  }
+);
+
+consentLenderAdminRouter.get(
   '/admin/institutions',
   requireAuth,
   requireRole('PLATFORM_ADMIN'),
   async (_req, res) => {
     try {
-      const [instRows, prodRows, memberRows] = await Promise.all([
+      const [instRows, prodRows, memberRows, userRows] = await Promise.all([
         db.select().from(institutions).orderBy(desc(institutions.createdAt)),
         db.select().from(loanProducts),
         db.select().from(institutionMembers),
+        db.select({ id: users.id, fullName: users.fullName, email: users.email, mobile: users.mobile, role: users.role }).from(users),
       ]);
+      const userMap = new Map(userRows.map((u) => [u.id, u]));
       return res.json({
-        institutions: instRows.map((i) => ({
-          ...i,
-          productsCount: prodRows.filter((p) => p.institutionId === i.id).length,
-          staffCount: memberRows.filter((m) => m.institutionId === i.id).length,
-        })),
+        institutions: instRows.map((i) => {
+          const products = prodRows.filter((p) => p.institutionId === i.id);
+          const members = memberRows
+            .filter((m) => m.institutionId === i.id)
+            .map((m) => ({
+              ...m,
+              user: userMap.get(m.userId) || null,
+            }));
+          return {
+            ...i,
+            productsCount: products.length,
+            staffCount: members.length,
+            products,
+            members,
+          };
+        }),
       });
     } catch (err) {
       console.error('GET /admin/institutions error:', err);
       return res.status(500).json({ error: 'Failed to load institutions.' });
+    }
+  }
+);
+
+const createInstProductSchema = z.object({
+  name: z.string().trim().min(3).max(120),
+  loanStructure: z.enum(['MICROLOAN', 'WORKING_CAPITAL_LINE', 'EQUIPMENT']).default('MICROLOAN'),
+  minAmountRupees: z.number().positive().max(10000000),
+  maxAmountRupees: z.number().positive().max(50000000),
+  annualInterestRatePct: z.number().min(0).max(48),
+  processingFeePct: z.number().min(0).max(10).default(2),
+  minTenureMonths: z.number().int().min(1).max(60).default(3),
+  maxTenureMonths: z.number().int().min(1).max(60).default(24),
+});
+
+consentLenderAdminRouter.post(
+  '/admin/institutions/:id/products',
+  requireAuth,
+  requireRole('PLATFORM_ADMIN'),
+  async (req: AuthedRequest, res) => {
+    try {
+      const parsed = createInstProductSchema.safeParse(req.body);
+      if (!parsed.success || parsed.data.maxAmountRupees < parsed.data.minAmountRupees) {
+        return res.status(400).json({ error: 'Valid product bounds and rates are required.' });
+      }
+      const d = parsed.data;
+      const [created] = await db
+        .insert(loanProducts)
+        .values({
+          institutionId: req.params.id,
+          name: d.name,
+          loanStructure: d.loanStructure,
+          minAmountPaise: rupeesToPaise(d.minAmountRupees),
+          maxAmountPaise: rupeesToPaise(d.maxAmountRupees),
+          annualInterestRatePct: d.annualInterestRatePct.toFixed(2),
+          processingFeePct: d.processingFeePct.toFixed(2),
+          minTenureMonths: d.minTenureMonths,
+          maxTenureMonths: Math.max(d.minTenureMonths, d.maxTenureMonths),
+          isActive: true,
+        })
+        .returning();
+
+      await db.insert(auditLogs).values({
+        actorUserId: req.authUser!.id,
+        actorName: req.authUser!.fullName,
+        actorRole: req.authUser!.role,
+        action: 'LOAN_PRODUCT_CREATED',
+        entityType: 'LOAN_PRODUCT',
+        entityId: created.id,
+        metadata: { institutionId: req.params.id, name: created.name },
+      });
+      serverResponseCache.invalidateTag('institutions:public');
+      return res.status(201).json({ product: created });
+    } catch (err) {
+      console.error('POST /admin/institutions/:id/products error:', err);
+      return res.status(500).json({ error: 'Failed to add loan product.' });
+    }
+  }
+);
+
+consentLenderAdminRouter.patch(
+  '/admin/products/:productId',
+  requireAuth,
+  requireRole('PLATFORM_ADMIN'),
+  async (req: AuthedRequest, res) => {
+    try {
+      const isActive = typeof req.body?.isActive === 'boolean' ? req.body.isActive : undefined;
+      if (isActive === undefined) {
+        return res.status(400).json({ error: 'isActive boolean is required.' });
+      }
+      const [updated] = await db
+        .update(loanProducts)
+        .set({ isActive, updatedAt: new Date() })
+        .where(eq(loanProducts.id, req.params.productId))
+        .returning();
+      serverResponseCache.invalidateTag('institutions:public');
+      return res.json({ product: updated });
+    } catch (err) {
+      console.error('PATCH /admin/products/:productId error:', err);
+      return res.status(500).json({ error: 'Failed to update loan product.' });
+    }
+  }
+);
+
+const assignStaffSchema = z.object({
+  userId: z.string().uuid(),
+  designation: z.string().trim().min(2).max(80).default('Credit Officer'),
+  memberRole: z.enum(['LENDER_OFFICER', 'LENDER_ADMIN']).default('LENDER_OFFICER'),
+});
+
+consentLenderAdminRouter.post(
+  '/admin/institutions/:id/members',
+  requireAuth,
+  requireRole('PLATFORM_ADMIN'),
+  async (req: AuthedRequest, res) => {
+    try {
+      const parsed = assignStaffSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: 'Valid userId and designation are required.' });
+      }
+
+      const [targetUser] = await db.select().from(users).where(eq(users.id, parsed.data.userId)).limit(1);
+      if (!targetUser) return res.status(404).json({ error: 'User not found.' });
+
+      await db
+        .insert(institutionMembers)
+        .values({
+          institutionId: req.params.id,
+          userId: targetUser.id,
+          designation: parsed.data.designation,
+          memberRole: parsed.data.memberRole,
+          badgeCode: 'LND',
+        })
+        .onConflictDoUpdate({
+          target: [institutionMembers.institutionId, institutionMembers.userId],
+          set: {
+            designation: parsed.data.designation,
+            memberRole: parsed.data.memberRole,
+            updatedAt: new Date(),
+          },
+        });
+
+      if (targetUser.role === 'VENDOR') {
+        await db
+          .update(users)
+          .set({ role: parsed.data.memberRole, updatedAt: new Date() })
+          .where(eq(users.id, targetUser.id));
+      }
+
+      serverResponseCache.invalidateTag(`user:${targetUser.id}`);
+      await db.insert(auditLogs).values({
+        actorUserId: req.authUser!.id,
+        actorName: req.authUser!.fullName,
+        actorRole: req.authUser!.role,
+        action: 'INSTITUTION_STAFF_ASSIGNED',
+        entityType: 'INSTITUTION',
+        entityId: req.params.id,
+        metadata: { userId: targetUser.id, email: targetUser.email, memberRole: parsed.data.memberRole },
+      });
+
+      return res.status(201).json({ ok: true });
+    } catch (err) {
+      console.error('POST /admin/institutions/:id/members error:', err);
+      return res.status(500).json({ error: 'Failed to assign institution member.' });
+    }
+  }
+);
+
+consentLenderAdminRouter.delete(
+  '/admin/institutions/:id/members/:memberId',
+  requireAuth,
+  requireRole('PLATFORM_ADMIN'),
+  async (req: AuthedRequest, res) => {
+    try {
+      const [removed] = await db
+        .delete(institutionMembers)
+        .where(
+          and(
+            eq(institutionMembers.institutionId, req.params.id),
+            eq(institutionMembers.id, req.params.memberId)
+          )
+        )
+        .returning();
+      if (removed) {
+        serverResponseCache.invalidateTag(`user:${removed.userId}`);
+      }
+      return res.json({ ok: true });
+    } catch (err) {
+      console.error('DELETE /admin/institutions/:id/members/:memberId error:', err);
+      return res.status(500).json({ error: 'Failed to remove institution member.' });
     }
   }
 );
@@ -1953,6 +2209,7 @@ consentLenderAdminRouter.post(
         return inst;
       });
 
+      serverResponseCache.invalidateTag('institutions:public');
       return res.status(201).json({ institution: created });
     } catch (err) {
       console.error('POST /admin/institutions error:', err);
@@ -1983,6 +2240,7 @@ consentLenderAdminRouter.patch(
         entityId: req.params.id,
       });
 
+      serverResponseCache.invalidateTag('institutions:public');
       return res.json({ institution: updated });
     } catch (err) {
       console.error('PATCH /admin/institutions/:id/status error:', err);
@@ -2017,6 +2275,24 @@ consentLenderAdminRouter.patch(
       const allowedRoles = ['VENDOR', 'LENDER_OFFICER', 'LENDER_ADMIN', 'PLATFORM_ADMIN'];
       const allowedStatuses = ['ACTIVE', 'SUSPENDED'];
 
+      if (
+        req.params.id === req.authUser!.id &&
+        ((role && role !== 'PLATFORM_ADMIN') || status === 'SUSPENDED')
+      ) {
+        return res.status(400).json({
+          error: 'Safety lock: You cannot demote or suspend your own active Platform Admin session.',
+        });
+      }
+
+      const [existingTarget] = await db
+        .select()
+        .from(users)
+        .where(eq(users.id, req.params.id))
+        .limit(1);
+      if (!existingTarget) {
+        return res.status(404).json({ error: 'User not found.' });
+      }
+
       const patch: Record<string, unknown> = { updatedAt: new Date() };
       if (allowedRoles.includes(role)) patch.role = role;
       if (allowedStatuses.includes(status)) patch.status = status;
@@ -2027,6 +2303,33 @@ consentLenderAdminRouter.patch(
         .where(eq(users.id, req.params.id))
         .returning();
 
+      // Sync authorized_admins allowlist when promoting/demoting PLATFORM_ADMIN
+      if (existingTarget.email) {
+        const normalizedEmail = normalizeAdminEmail(existingTarget.email);
+        if (role === 'PLATFORM_ADMIN' && normalizedEmail.includes('@')) {
+          await db
+            .insert(authorizedAdmins)
+            .values({
+              email: normalizedEmail,
+              fullName: existingTarget.fullName,
+              note: `Granted by ${req.authUser!.fullName}`,
+              isActive: true,
+              addedByUserId: req.authUser!.id,
+            })
+            .onConflictDoUpdate({
+              target: authorizedAdmins.email,
+              set: { isActive: true, updatedAt: new Date() },
+            });
+        } else if (role && role !== 'PLATFORM_ADMIN') {
+          await db
+            .update(authorizedAdmins)
+            .set({ isActive: false, updatedAt: new Date() })
+            .where(eq(authorizedAdmins.email, normalizedEmail));
+        }
+      }
+
+      serverResponseCache.invalidateTag(`user:${req.params.id}`);
+
       await db.insert(auditLogs).values({
         actorUserId: req.authUser!.id,
         actorName: req.authUser!.fullName,
@@ -2034,13 +2337,139 @@ consentLenderAdminRouter.patch(
         action: 'USER_ROLE_OR_STATUS_UPDATED',
         entityType: 'USER',
         entityId: req.params.id,
-        metadata: { role, status },
+        isPrivilegedAccess: role === 'PLATFORM_ADMIN' || existingTarget.role === 'PLATFORM_ADMIN',
+        metadata: { previousRole: existingTarget.role, role, status },
       });
 
       return res.json({ user: updated });
     } catch (err) {
       console.error('PATCH /admin/users/:id error:', err);
       return res.status(500).json({ error: 'Failed to update user.' });
+    }
+  }
+);
+
+// Authorized Platform Admin Allowlist CRUD
+consentLenderAdminRouter.get(
+  '/admin/authorized-admins',
+  requireAuth,
+  requireRole('PLATFORM_ADMIN'),
+  async (_req, res) => {
+    try {
+      const dbAdmins = await db
+        .select()
+        .from(authorizedAdmins)
+        .orderBy(desc(authorizedAdmins.createdAt));
+      return res.json({
+        envAllowedEmails: getEnvAuthorizedAdminEmails(),
+        authorizedAdmins: dbAdmins,
+        keyAuthEnabled: isAdminAccessKeyConfigured(),
+      });
+    } catch (err) {
+      console.error('GET /admin/authorized-admins error:', err);
+      return res.status(500).json({ error: 'Failed to load authorized admin allowlist.' });
+    }
+  }
+);
+
+const addAuthorizedAdminSchema = z.object({
+  email: z.string().trim().email(),
+  fullName: z.string().trim().min(2).max(120).optional(),
+  note: z.string().trim().max(200).optional(),
+});
+
+consentLenderAdminRouter.post(
+  '/admin/authorized-admins',
+  requireAuth,
+  requireRole('PLATFORM_ADMIN'),
+  async (req: AuthedRequest, res) => {
+    try {
+      const parsed = addAuthorizedAdminSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: 'Valid administrator email is required.' });
+      }
+      const email = normalizeAdminEmail(parsed.data.email);
+      const [row] = await db
+        .insert(authorizedAdmins)
+        .values({
+          email,
+          fullName: parsed.data.fullName || email.split('@')[0],
+          note: parsed.data.note || 'Authorized via Admin Console',
+          isActive: true,
+          addedByUserId: req.authUser!.id,
+        })
+        .onConflictDoUpdate({
+          target: authorizedAdmins.email,
+          set: {
+            fullName: parsed.data.fullName || email.split('@')[0],
+            note: parsed.data.note || 'Re-authorized via Admin Console',
+            isActive: true,
+            updatedAt: new Date(),
+          },
+        })
+        .returning();
+
+      await db.insert(auditLogs).values({
+        actorUserId: req.authUser!.id,
+        actorName: req.authUser!.fullName,
+        actorRole: req.authUser!.role,
+        action: 'AUTHORIZED_ADMIN_ADDED',
+        entityType: 'SECURITY',
+        entityId: email,
+        isPrivilegedAccess: true,
+        privilegedReason: 'Added email to Platform Admin allowlist',
+      });
+
+      return res.status(201).json({ authorizedAdmin: row });
+    } catch (err) {
+      console.error('POST /admin/authorized-admins error:', err);
+      return res.status(500).json({ error: 'Failed to add authorized admin.' });
+    }
+  }
+);
+
+consentLenderAdminRouter.delete(
+  '/admin/authorized-admins/:id',
+  requireAuth,
+  requireRole('PLATFORM_ADMIN'),
+  async (req: AuthedRequest, res) => {
+    try {
+      const [target] = await db
+        .select()
+        .from(authorizedAdmins)
+        .where(eq(authorizedAdmins.id, req.params.id))
+        .limit(1);
+      if (!target) return res.status(404).json({ error: 'Allowlist entry not found.' });
+
+      if (
+        req.authUser!.email &&
+        normalizeAdminEmail(req.authUser!.email) === normalizeAdminEmail(target.email)
+      ) {
+        return res.status(400).json({
+          error: 'Safety lock: Cannot revoke your own currently signed-in admin email.',
+        });
+      }
+
+      await db
+        .update(authorizedAdmins)
+        .set({ isActive: false, updatedAt: new Date() })
+        .where(eq(authorizedAdmins.id, target.id));
+
+      await db.insert(auditLogs).values({
+        actorUserId: req.authUser!.id,
+        actorName: req.authUser!.fullName,
+        actorRole: req.authUser!.role,
+        action: 'AUTHORIZED_ADMIN_REVOKED',
+        entityType: 'SECURITY',
+        entityId: target.email,
+        isPrivilegedAccess: true,
+        privilegedReason: 'Revoked email from Platform Admin allowlist',
+      });
+
+      return res.json({ ok: true });
+    } catch (err) {
+      console.error('DELETE /admin/authorized-admins/:id error:', err);
+      return res.status(500).json({ error: 'Failed to revoke authorized admin.' });
     }
   }
 );
@@ -2160,16 +2589,20 @@ consentLenderAdminRouter.post(
         })
         .returning();
 
-      const recentSummaries = await db
-        .select()
-        .from(financialSummaries)
-        .orderBy(desc(financialSummaries.calculatedAt))
-        .limit(10);
+      const [recentSummaries, bizRows] = await Promise.all([
+        db.select().from(financialSummaries).orderBy(desc(financialSummaries.calculatedAt)).limit(12),
+        db.select({ id: businesses.id, businessName: businesses.businessName, location: businesses.location }).from(businesses),
+      ]);
+      const bizMap = new Map(bizRows.map((b) => [b.id, b]));
 
       return res.status(201).json({
         auditEntry,
         grantExpiresAt,
-        diagnosticSnapshot: recentSummaries,
+        diagnosticSnapshot: recentSummaries.map((s) => ({
+          ...s,
+          businessName: bizMap.get(s.businessId)?.businessName || 'Unmapped Business',
+          businessLocation: bizMap.get(s.businessId)?.location || '',
+        })),
       });
     } catch (err) {
       console.error('POST /admin/privileged-access error:', err);
