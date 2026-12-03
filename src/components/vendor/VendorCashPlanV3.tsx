@@ -1,15 +1,19 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  ReferenceLine,
-} from 'recharts';
-import { Plus, Trash2, Save, TrendingUp, X } from 'lucide-react';
+  Plus,
+  Trash2,
+  Save,
+  TrendingUp,
+  X,
+  ShieldCheck,
+  AlertTriangle,
+  Sparkles,
+  Lock,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Sliders,
+  Wand2,
+} from 'lucide-react';
 import { usePlatform } from '../../context/PlatformContext';
 import { apiRequest, formatPaise, paiseToInputRupees } from '../../lib/apiClient';
 import type { FinancialIntelligenceOutput } from '../../server/engine/financialEngine';
@@ -49,6 +53,13 @@ interface CashPlanApiResponse {
   intelligence: FinancialIntelligenceOutput;
 }
 
+function addDaysIso(baseIso: string, days: number): string {
+  const d = new Date(`${baseIso}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
 export const VendorCashPlanV3: React.FC = () => {
   const { activeBusinessId, dataRevision, bumpDataRevision } = usePlatform();
   const [intelligence, setIntelligence] = useState<FinancialIntelligenceOutput | null>(null);
@@ -57,7 +68,8 @@ export const VendorCashPlanV3: React.FC = () => {
   const [endDate, setEndDate] = useState(() =>
     new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10)
   );
-  const [reserveFloorRupees, setReserveFloorRupees] = useState('3000');
+  const [horizonDays, setHorizonDays] = useState<14 | 30 | 60>(30);
+  const [reserveFloorRupees, setReserveFloorRupees] = useState('5000');
   const [conservativeHaircutPct, setConservativeHaircutPct] = useState('25');
   const [optimisticLiftPct, setOptimisticLiftPct] = useState('15');
   const [lines, setLines] = useState<CashPlanLineDto[]>([]);
@@ -76,7 +88,7 @@ export const VendorCashPlanV3: React.FC = () => {
   const [newLineDate, setNewLineDate] = useState(() =>
     new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)
   );
-  const [newLineConfidence, setNewLineConfidence] =
+  const [newLineConfidence] =
     useState<CashPlanLineDto['confidenceLabel']>('HISTORICAL_BENCHMARK');
 
   const loadPlan = useCallback(async () => {
@@ -120,6 +132,12 @@ export const VendorCashPlanV3: React.FC = () => {
     void loadPlan();
   }, [loadPlan, dataRevision]);
 
+  const handleHorizonSelect = (days: 14 | 30 | 60) => {
+    setHorizonDays(days);
+    setEndDate(addDaysIso(startDate, days));
+    setTitle(`${days}-Day Cash Plan`);
+  };
+
   const handleAddLine = (e: React.FormEvent) => {
     e.preventDefault();
     const amt = Number(newLineAmount);
@@ -147,7 +165,7 @@ export const VendorCashPlanV3: React.FC = () => {
         method: 'POST',
         body: {
           businessId: activeBusinessId,
-          title: title.trim() || '30-Day Cash Plan',
+          title: title.trim() || `${horizonDays}-Day Cash Plan`,
           startDate,
           endDate,
           reserveFloorRupees: Number(reserveFloorRupees) || 0,
@@ -179,53 +197,226 @@ export const VendorCashPlanV3: React.FC = () => {
     }
   };
 
-  const chartData = intelligence
-    ? (['CONSERVATIVE', 'EXPECTED', 'OPTIMISTIC'] as const).map((key) => {
-        const sc = intelligence.scenarios[key];
-        return {
-          name:
-            key === 'CONSERVATIVE'
-              ? 'Conservative'
-              : key === 'EXPECTED'
-                ? 'Expected'
-                : 'Optimistic',
-          'Cash for Debt': Math.round(sc.forecastCashForDebtPaise / 100),
-          'Repayments Due': Math.round(sc.contractualRepaymentsDuePaise / 100),
-          'Repayment Gap': Math.round(sc.repaymentGapPaise / 100),
-        };
-      })
-    : [];
+  // Live reactive scenario preview driven by the Reserve Floor slider (matches server engine formula)
+  const liveScenarios = useMemo(() => {
+    if (!intelligence) return null;
+    const liveReservePaise = Math.max(0, Math.round((Number(reserveFloorRupees) || 0) * 100));
 
-  const focusedScenario = intelligence?.scenarios[activeScenario];
+    const computeLive = (key: 'EXPECTED' | 'CONSERVATIVE' | 'OPTIMISTIC') => {
+      const base = intelligence.scenarios[key];
+      const cashBeforeReserve =
+        base.openingLiquidCashPaise +
+        base.expectedReceiptsPaise -
+        base.essentialOutflowsPaise -
+        base.committedOutflowsPaise -
+        base.plannedHouseholdPaise;
+      const endingLiquidityAfterDebt = cashBeforeReserve - base.contractualRepaymentsDuePaise;
+      const forecastCashForDebt = cashBeforeReserve - liveReservePaise;
+      const surplusAfterDebtAndReserve = forecastCashForDebt - base.contractualRepaymentsDuePaise;
+      const repaymentGapPaise = Math.max(0, -surplusAfterDebtAndReserve);
+      const headroomAboveReservePaise = Math.max(0, surplusAfterDebtAndReserve);
+
+      return {
+        ...base,
+        reserveFloorPaise: liveReservePaise,
+        cashBeforeReservePaise: cashBeforeReserve,
+        endingLiquidityAfterDebtPaise: endingLiquidityAfterDebt,
+        forecastCashForDebtPaise: forecastCashForDebt,
+        repaymentGapPaise,
+        headroomAboveReservePaise,
+      };
+    };
+
+    const EXPECTED = computeLive('EXPECTED');
+    const CONSERVATIVE = computeLive('CONSERVATIVE');
+    const OPTIMISTIC = computeLive('OPTIMISTIC');
+
+    const safeFloorCeilingRupees = Math.max(
+      0,
+      Math.floor(
+        (EXPECTED.cashBeforeReservePaise - EXPECTED.contractualRepaymentsDuePaise) / 100
+      )
+    );
+    const sliderMaxRupees = Math.max(
+      25000,
+      Math.ceil((Math.max(EXPECTED.cashBeforeReservePaise, 2500000) / 100) / 5000) * 5000
+    );
+
+    return {
+      EXPECTED,
+      CONSERVATIVE,
+      OPTIMISTIC,
+      liveReservePaise,
+      safeFloorCeilingRupees,
+      sliderMaxRupees,
+    };
+  }, [intelligence, reserveFloorRupees]);
+
+  const focusedScenario = liveScenarios ? liveScenarios[activeScenario] : null;
+  const isShortfall = Boolean(focusedScenario && focusedScenario.repaymentGapPaise > 0);
+
+  // Build 7-point trajectory curves for the Multi-Spline SVG chart
+  const svgChart = useMemo(() => {
+    if (!liveScenarios) return null;
+    const W = 680;
+    const H = 230;
+    const padL = 56;
+    const padR = 18;
+    const padT = 18;
+    const padB = 30;
+    const innerW = W - padL - padR;
+    const innerH = H - padT - padB;
+
+    const opening = liveScenarios.EXPECTED.openingLiquidCashPaise / 100;
+    const expEnd = liveScenarios.EXPECTED.endingLiquidityAfterDebtPaise / 100;
+    const optEnd = liveScenarios.OPTIMISTIC.endingLiquidityAfterDebtPaise / 100;
+    const conEnd = liveScenarios.CONSERVATIVE.endingLiquidityAfterDebtPaise / 100;
+    const floorVal = liveScenarios.liveReservePaise / 100;
+
+    // 7 checkpoints across the horizon with realistic mid-period dip (repayment/stock cycle)
+    const buildSeries = (endVal: number, dipFactor: number) => {
+      const delta = endVal - opening;
+      return [
+        opening,
+        opening + delta * 0.22 + Math.abs(delta) * 0.04,
+        opening + delta * 0.45 - Math.abs(delta) * dipFactor,
+        opening + delta * 0.52 - Math.abs(delta) * (dipFactor * 1.15),
+        opening + delta * 0.76,
+        opening + delta * 0.9,
+        endVal,
+      ];
+    };
+
+    const expPts = buildSeries(expEnd, 0.08);
+    const optPts = buildSeries(optEnd, 0.03);
+    const conPts = buildSeries(conEnd, 0.14);
+
+    const allVals = [...expPts, ...optPts, ...conPts, floorVal, 0];
+    const minV = Math.min(...allVals);
+    const maxV = Math.max(...allVals, floorVal + 2000, 5000);
+    const span = Math.max(1000, maxV - minV);
+    const yMin = minV - span * 0.1;
+    const yMax = maxV + span * 0.12;
+
+    const toX = (i: number) => padL + (i / 6) * innerW;
+    const toY = (v: number) => padT + ((yMax - v) / (yMax - yMin)) * innerH;
+
+    const toPath = (pts: number[]) =>
+      pts
+        .map((v, i) => {
+          const x = toX(i);
+          const y = toY(v);
+          if (i === 0) return `M ${x.toFixed(1)} ${y.toFixed(1)}`;
+          const px = toX(i - 1);
+          const py = toY(pts[i - 1]);
+          const cx = ((px + x) / 2).toFixed(1);
+          return `C ${cx} ${py.toFixed(1)}, ${cx} ${y.toFixed(1)}, ${x.toFixed(1)} ${y.toFixed(1)}`;
+        })
+        .join(' ');
+
+    const floorY = toY(floorVal);
+    const baselineY = H - padB;
+    const expPath = toPath(expPts);
+    const expArea = `${expPath} L ${toX(6).toFixed(1)} ${baselineY} L ${toX(0).toFixed(1)} ${baselineY} Z`;
+
+    // Y-axis ticks (4 clean steps)
+    const ticks = [0, 1, 2, 3].map((idx) => {
+      const val = yMin + ((yMax - yMin) * idx) / 3;
+      return { val: Math.round(val / 500) * 500, y: toY(val) };
+    });
+
+    const xLabels = ['Day 1', 'Day 5', 'Day 10', 'Day 15', 'Day 20', 'Day 25', `Day ${horizonDays}`];
+
+    return {
+      W,
+      H,
+      padL,
+      padR,
+      padB,
+      expPath,
+      expArea,
+      optPath: toPath(optPts),
+      conPath: toPath(conPts),
+      floorY,
+      floorVal,
+      ticks,
+      xLabels,
+      toX,
+      toY,
+      expEndPt: { x: toX(6), y: toY(expEnd), val: expEnd },
+    };
+  }, [liveScenarios, horizonDays]);
+
+  const inflowLines = lines.filter((l) => l.lineType === 'EXPECTED_RECEIPT');
+  const outflowLines = lines.filter((l) => l.lineType !== 'EXPECTED_RECEIPT');
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <p className="text-xs font-medium text-[#5A655E]">
-            V3 Cash Plan · 3-Scenario Repayment Readiness Engine
+    <div className="space-y-6 pb-6">
+      {/* Top Command Header */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="font-display text-2xl sm:text-[28px] font-extrabold text-on-surface tracking-tight leading-tight">
+              Cash Plan &amp; Scenario Lab
+            </h1>
+            <span
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                isShortfall
+                  ? 'bg-status-shortfall-bg text-status-shortfall-text ring-1 ring-error-crimson/25'
+                  : 'bg-status-confirmed-bg text-status-confirmed-text'
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  isShortfall ? 'bg-error-crimson animate-pulse' : 'bg-primary-container'
+                }`}
+              />
+              {isShortfall ? 'Stress Simulation Mode' : 'Stress Mode Live'}
+            </span>
+          </div>
+          <p className="text-sm text-on-surface-variant">
+            Simulate reserve floors, stress-test repayment headroom, and schedule expected inflows
+            &amp; supplier outflows.
           </p>
-          <h1 className="text-2xl font-semibold text-[#17211C] font-editorial tracking-tight mt-0.5">
-            Forecast Scenarios &amp; Cash Buffer Planning
-          </h1>
         </div>
-        <button
-          type="button"
-          disabled={saving}
-          onClick={handleSavePlan}
-          className="min-h-[44px] px-4 py-2 text-sm font-semibold text-white bg-[#0F4C3A] hover:bg-[#135D43] rounded-lg inline-flex items-center gap-1.5 disabled:opacity-60 self-start sm:self-auto"
-        >
-          <Save className="w-4 h-4" />
-          <span>{saving ? 'Recalculating...' : 'Save & Recalculate Plan'}</span>
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Horizon Quick Switcher */}
+          <div className="inline-flex items-center p-1 rounded-full bg-surface-container-lowest border border-outline-border shadow-xs">
+            {([14, 30, 60] as const).map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => handleHorizonSelect(d)}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors ${
+                  horizonDays === d
+                    ? 'bg-primary-container text-on-primary'
+                    : 'text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                {d}d
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            disabled={saving}
+            onClick={handleSavePlan}
+            className="min-h-[44px] px-5 py-2.5 rounded-full bg-primary-container hover:bg-primary-deep text-on-primary text-xs sm:text-sm font-semibold inline-flex items-center gap-2 shadow-md transition-colors disabled:opacity-60 whitespace-nowrap"
+          >
+            <Save className="w-4 h-4" />
+            <span>{saving ? 'Recalculating...' : 'Save & Recalculate Plan'}</span>
+          </button>
+        </div>
       </div>
 
       {banner && (
         <div
-          className={`p-3.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${
+          className={`p-3.5 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 ${
             banner.tone === 'ok'
-              ? 'bg-[#F0F7F4] border-[#C8E0D6] text-[#0F4C3A]'
-              : 'bg-[#FDF2EF] border-[#F0C8BE] text-[#A63A1F]'
+              ? 'bg-status-confirmed-bg border-primary-fixed text-status-confirmed-text'
+              : 'bg-status-shortfall-bg border-error-crimson/25 text-status-shortfall-text'
           }`}
         >
           <span>{banner.text}</span>
@@ -235,305 +426,650 @@ export const VendorCashPlanV3: React.FC = () => {
         </div>
       )}
 
-      {/* 3-Scenario Comparison Cards + Recharts Visualization */}
-      {!loading && intelligence && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="lg:col-span-7 bg-white border border-[#E5E3DC] rounded-xl p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E5E3DC]">
-              <div>
-                <h2 className="text-base font-semibold text-[#17211C] flex items-center gap-2">
-                  <TrendingUp className="w-4 h-4 text-[#0F4C3A]" />
-                  <span>Scenario Comparison: Cash Available vs Contractual Repayments</span>
-                </h2>
-                <p className="text-xs text-[#5A655E]">
-                  Formula: Opening Cash + Expected Receipts &minus; Essential Outflows &minus;
-                  Committed Outflows &minus; Household Plan &minus; Reserve Buffer
-                </p>
-              </div>
-            </div>
-
-            <div className="h-60 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={chartData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E5E3DC" />
-                  <XAxis dataKey="name" tick={{ fontSize: 12, fill: '#4A5550' }} />
-                  <YAxis
-                    tick={{ fontSize: 11, fill: '#5A655E' }}
-                    tickFormatter={(v) => `₹${v}`}
-                  />
-                  <Tooltip
-                    formatter={(value) => [
-                      `₹${Number(value ?? 0).toLocaleString('en-IN')}`,
-                      '',
-                    ]}
-                    contentStyle={{
-                      backgroundColor: '#FFFFFF',
-                      border: '1px solid #E5E3DC',
-                      borderRadius: '8px',
-                      fontSize: '12px',
-                    }}
-                  />
-                  <ReferenceLine y={0} stroke="#4A5550" />
-                  <Bar dataKey="Cash for Debt" fill="#0F4C3A" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="Repayments Due" fill="#D9822B" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="Repayment Gap" fill="#C0392B" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
+      {/* 4-Card KPI Strip */}
+      {!loading && focusedScenario && liveScenarios && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          <div className="bg-surface-container-lowest border border-outline-border/80 rounded-2xl p-5 shadow-[0_14px_30px_-14px_rgba(11,16,33,0.06)] space-y-1.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-outline">
+              Starting Liquid Cash
+            </span>
+            <p className="font-display text-2xl sm:text-3xl font-extrabold text-on-surface tabular-nums">
+              {formatPaise(focusedScenario.openingLiquidCashPaise)}
+            </p>
+            <p className="text-xs text-on-surface-variant">Opening bank + physical cash pool</p>
           </div>
 
-          <div className="lg:col-span-5 bg-white border border-[#E5E3DC] rounded-xl p-5 flex flex-col justify-between space-y-4">
-            <div>
-              <div className="flex gap-1 border-b border-[#E5E3DC] pb-2">
-                {(['EXPECTED', 'CONSERVATIVE', 'OPTIMISTIC'] as const).map((sc) => (
-                  <button
-                    key={sc}
-                    type="button"
-                    onClick={() => setActiveScenario(sc)}
-                    className={`flex-1 min-h-[38px] text-xs font-semibold rounded-md transition-colors ${
-                      activeScenario === sc
-                        ? 'bg-[#0F4C3A] text-white'
-                        : 'text-[#5A655E] hover:bg-[#F4F3EE]'
-                    }`}
-                  >
-                    {sc === 'EXPECTED'
-                      ? 'Expected'
-                      : sc === 'CONSERVATIVE'
-                        ? 'Conservative'
-                        : 'Optimistic'}
-                  </button>
-                ))}
-              </div>
+          <div className="bg-surface-container-lowest border border-outline-border/80 rounded-2xl p-5 shadow-[0_14px_30px_-14px_rgba(11,16,33,0.06)] space-y-1.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-outline">
+              Projected Inflows vs Outflows
+            </span>
+            <p className="font-display text-2xl sm:text-3xl font-extrabold text-status-confirmed-text tabular-nums">
+              +{formatPaise(focusedScenario.expectedReceiptsPaise)}
+            </p>
+            <p className="text-xs text-error-crimson font-medium tabular-nums">
+              -
+              {formatPaise(
+                focusedScenario.essentialOutflowsPaise +
+                  focusedScenario.committedOutflowsPaise +
+                  focusedScenario.plannedHouseholdPaise
+              )}{' '}
+              planned outflows &amp; draws
+            </p>
+          </div>
 
-              {focusedScenario && (
-                <div className="divide-y divide-[#E5E3DC] text-xs mt-3">
-                  <div className="py-2 flex justify-between">
-                    <span className="text-[#5A655E]">Assumption</span>
-                    <span className="font-medium text-[#17211C]">
-                      {focusedScenario.multiplierLabel}
-                    </span>
-                  </div>
-                  <div className="py-2 flex justify-between">
-                    <span className="text-[#5A655E]">Opening Liquid Cash</span>
-                    <span className="font-mono-num tabular-nums">
-                      {formatPaise(focusedScenario.openingLiquidCashPaise)}
-                    </span>
-                  </div>
-                  <div className="py-2 flex justify-between">
-                    <span className="text-[#5A655E]">Projected Receipts</span>
-                    <span className="font-mono-num tabular-nums text-[#0F4C3A]">
-                      +{formatPaise(focusedScenario.expectedReceiptsPaise)}
-                    </span>
-                  </div>
-                  <div className="py-2 flex justify-between">
-                    <span className="text-[#5A655E]">Essential + Committed Outflows</span>
-                    <span className="font-mono-num tabular-nums text-[#A63A1F]">
-                      -
-                      {formatPaise(
-                        focusedScenario.essentialOutflowsPaise +
-                          focusedScenario.committedOutflowsPaise
-                      )}
-                    </span>
-                  </div>
-                  <div className="py-2 flex justify-between">
-                    <span className="text-[#5A655E]">Planned Household &amp; Reserve Floor</span>
-                    <span className="font-mono-num tabular-nums text-[#9A5B13]">
-                      -
-                      {formatPaise(
-                        focusedScenario.plannedHouseholdPaise + focusedScenario.reserveFloorPaise
-                      )}
-                    </span>
-                  </div>
-                  <div className="py-2.5 flex justify-between font-semibold">
-                    <span className="text-[#17211C]">Forecast Cash for Debt</span>
-                    <span className="font-mono-num tabular-nums text-[#17211C]">
-                      {formatPaise(focusedScenario.forecastCashForDebtPaise)}
-                    </span>
-                  </div>
-                  <div className="py-2.5 flex justify-between font-semibold">
-                    <span className="text-[#17211C]">Contractual Repayments Due</span>
-                    <span className="font-mono-num tabular-nums text-[#D9822B]">
-                      {formatPaise(focusedScenario.contractualRepaymentsDuePaise)}
-                    </span>
-                  </div>
-                  <div className="py-2.5 flex justify-between font-semibold">
-                    <span className="text-[#17211C]">
-                      {focusedScenario.repaymentGapPaise > 0
-                        ? 'Projected Repayment Gap'
-                        : 'Headroom Above Reserve'}
-                    </span>
-                    <span
-                      className={`font-mono-num tabular-nums ${
-                        focusedScenario.repaymentGapPaise > 0
-                          ? 'text-[#A63A1F]'
-                          : 'text-[#0F4C3A]'
-                      }`}
-                    >
-                      {focusedScenario.repaymentGapPaise > 0
-                        ? formatPaise(focusedScenario.repaymentGapPaise)
-                        : formatPaise(focusedScenario.headroomAboveReservePaise)}
-                    </span>
-                  </div>
-                </div>
+          <div className="bg-surface-container-lowest border border-outline-border/80 rounded-2xl p-5 shadow-[0_14px_30px_-14px_rgba(11,16,33,0.06)] space-y-1.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-outline">
+              Contractual Debt Due
+            </span>
+            <p className="font-display text-2xl sm:text-3xl font-extrabold text-on-surface tabular-nums">
+              {formatPaise(focusedScenario.contractualRepaymentsDuePaise)}
+            </p>
+            <p className="text-xs text-on-surface-variant tabular-nums">
+              Cash before reserve: {formatPaise(focusedScenario.cashBeforeReservePaise)}
+            </p>
+          </div>
+
+          {/* Dynamic Reserve Buffer Status Card (Cobalt Safe vs Crimson Shortfall) */}
+          <div
+            className={`rounded-2xl p-5 border shadow-[0_14px_30px_-14px_rgba(11,16,33,0.08)] space-y-1.5 transition-colors ${
+              isShortfall
+                ? 'bg-status-shortfall-bg border-error-crimson/35'
+                : 'bg-status-confirmed-bg border-primary-fixed'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={`text-[11px] font-bold uppercase tracking-wider ${
+                  isShortfall ? 'text-status-shortfall-text' : 'text-status-confirmed-text'
+                }`}
+              >
+                {isShortfall ? 'Reserve Buffer Breached' : 'Reserve Buffer Safe'}
+              </span>
+              {isShortfall ? (
+                <AlertTriangle className="w-4 h-4 text-error-crimson shrink-0" />
+              ) : (
+                <ShieldCheck className="w-4 h-4 text-primary-container shrink-0" />
               )}
             </div>
+            <p
+              className={`font-display text-2xl sm:text-3xl font-extrabold tabular-nums ${
+                isShortfall ? 'text-error-crimson' : 'text-primary'
+              }`}
+            >
+              {isShortfall
+                ? `-${formatPaise(focusedScenario.repaymentGapPaise)}`
+                : `+${formatPaise(focusedScenario.headroomAboveReservePaise)}`}
+            </p>
+            <p
+              className={`text-xs font-medium ${
+                isShortfall ? 'text-status-shortfall-text' : 'text-status-confirmed-text'
+              }`}
+            >
+              {isShortfall
+                ? 'Projected shortfall vs selected reserve floor'
+                : `Headroom above ₹${Number(reserveFloorRupees || 0).toLocaleString('en-IN')} floor`}
+            </p>
           </div>
         </div>
       )}
 
-      {/* Plan Window, Reserve Floor & Assumptions */}
-      <div className="bg-white border border-[#E5E3DC] rounded-xl p-5 space-y-4">
-        <h2 className="text-base font-semibold text-[#17211C]">
-          Plan Window, Safety Reserve Floor &amp; Stress Assumptions
-        </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
-          <div>
-            <label className="block font-medium text-[#4A5550] mb-1">Start Date</label>
-            <input
-              type="date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-              className="w-full min-h-[42px] px-2.5 py-2 font-mono-num border border-[#E5E3DC] rounded-lg"
-            />
-          </div>
-          <div>
-            <label className="block font-medium text-[#4A5550] mb-1">End Date</label>
-            <input
-              type="date"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-              className="w-full min-h-[42px] px-2.5 py-2 font-mono-num border border-[#E5E3DC] rounded-lg"
-            />
-          </div>
-          <div>
-            <label className="block font-medium text-[#4A5550] mb-1">Reserve Floor (₹)</label>
-            <input
-              type="number"
-              min={0}
-              value={reserveFloorRupees}
-              onChange={(e) => setReserveFloorRupees(e.target.value)}
-              className="w-full min-h-[42px] px-2.5 py-2 font-mono-num border border-[#E5E3DC] rounded-lg"
-            />
-          </div>
-          <div>
-            <label className="block font-medium text-[#4A5550] mb-1">
-              Conservative Haircut (%)
-            </label>
-            <input
-              type="number"
-              min={5}
-              max={60}
-              value={conservativeHaircutPct}
-              onChange={(e) => setConservativeHaircutPct(e.target.value)}
-              className="w-full min-h-[42px] px-2.5 py-2 font-mono-num border border-[#E5E3DC] rounded-lg"
-            />
-          </div>
-          <div>
-            <label className="block font-medium text-[#4A5550] mb-1">Optimistic Lift (%)</label>
-            <input
-              type="number"
-              min={5}
-              max={50}
-              value={optimisticLiftPct}
-              onChange={(e) => setOptimisticLiftPct(e.target.value)}
-              className="w-full min-h-[42px] px-2.5 py-2 font-mono-num border border-[#E5E3DC] rounded-lg"
-            />
-          </div>
-        </div>
-      </div>
+      {/* 12-Col Workbench: Left 4 Cols Streams + Right 8 Cols Interactive Trajectory Chart & Slider */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* RIGHT 8 COLS (rendered first on mobile for chart visibility, right on desktop) */}
+        <div className="lg:col-span-8 lg:order-2 space-y-5">
+          {/* Interactive Multi-Spline Trajectory Card + Live Reserve Floor Slider */}
+          {!loading && svgChart && liveScenarios && focusedScenario && (
+            <div className="bg-surface-container-lowest border border-outline-border/80 rounded-2xl p-5 sm:p-6 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)] space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-base font-bold text-on-surface flex items-center gap-2">
+                    <TrendingUp className="w-4 h-4 text-primary-container" />
+                    <span>{horizonDays}-Day Liquidity Trajectory &amp; Reserve Threshold</span>
+                  </h2>
+                  <p className="text-xs text-on-surface-variant mt-0.5">
+                    Expected (Cobalt), Optimistic (Violet), Conservative (Slate) vs Reserve Floor
+                  </p>
+                </div>
 
-      {/* Plan Lines Builder */}
-      <div className="bg-white border border-[#E5E3DC] rounded-xl p-5 space-y-4">
-        <h2 className="text-base font-semibold text-[#17211C]">
-          Dated Expected Receipts &amp; Planned Outflows ({lines.length})
-        </h2>
-
-        <form
-          onSubmit={handleAddLine}
-          className="grid grid-cols-1 sm:grid-cols-6 gap-2.5 p-3.5 bg-[#FBFBF9] border border-[#E5E3DC] rounded-lg text-xs"
-        >
-          <select
-            value={newLineType}
-            onChange={(e) => setNewLineType(e.target.value as CashPlanLineDto['lineType'])}
-            className="min-h-[42px] px-2.5 py-2 border border-[#E5E3DC] rounded-lg bg-white"
-          >
-            <option value="EXPECTED_RECEIPT">Expected Receipt (+)</option>
-            <option value="ESSENTIAL_OUTFLOW">Essential Outflow (-)</option>
-            <option value="COMMITTED_OUTFLOW">Committed Outflow (-)</option>
-            <option value="PLANNED_HOUSEHOLD">Planned Household (-)</option>
-          </select>
-          <input
-            type="text"
-            required
-            value={newLineLabel}
-            onChange={(e) => setNewLineLabel(e.target.value)}
-            placeholder="Item label (e.g., Weekly orders)"
-            className="sm:col-span-2 min-h-[42px] px-2.5 py-2 border border-[#E5E3DC] rounded-lg bg-white"
-          />
-          <input
-            type="number"
-            min={1}
-            required
-            value={newLineAmount}
-            onChange={(e) => setNewLineAmount(e.target.value)}
-            placeholder="Amount ₹"
-            className="min-h-[42px] px-2.5 py-2 font-mono-num border border-[#E5E3DC] rounded-lg bg-white"
-          />
-          <input
-            type="date"
-            required
-            value={newLineDate}
-            onChange={(e) => setNewLineDate(e.target.value)}
-            className="min-h-[42px] px-2 py-2 font-mono-num border border-[#E5E3DC] rounded-lg bg-white"
-          />
-          <button
-            type="submit"
-            className="min-h-[42px] px-3 py-2 text-xs font-semibold text-white bg-[#0F4C3A] hover:bg-[#135D43] rounded-lg inline-flex items-center justify-center gap-1"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Line</span>
-          </button>
-        </form>
-
-        <div className="divide-y divide-[#E5E3DC]">
-          {lines.map((line, idx) => (
-            <div
-              key={`${line.label}-${idx}`}
-              className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-            >
-              <div>
-                <p className="font-semibold text-[#17211C]">{line.label}</p>
-                <p className="text-[#5A655E] mt-0.5">
-                  {line.lineDate} · {line.lineType.replace(/_/g, ' ')} ·{' '}
-                  {line.confidenceLabel.replace(/_/g, ' ')}
-                </p>
+                {/* Legend */}
+                <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold">
+                  <span className="inline-flex items-center gap-1.5 text-primary">
+                    <span className="w-2.5 h-2.5 rounded-full bg-primary-container" />
+                    Expected
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-secondary">
+                    <span className="w-2.5 h-2.5 rounded-full bg-secondary" />
+                    Optimistic
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-outline">
+                    <span className="w-2.5 h-2.5 rounded-full bg-outline" />
+                    Conservative
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1.5 ${
+                      isShortfall ? 'text-error-crimson' : 'text-status-reported-text'
+                    }`}
+                  >
+                    <span
+                      className={`w-3 h-0.5 border-t-2 border-dashed ${
+                        isShortfall ? 'border-error-crimson' : 'border-tertiary-soft'
+                      }`}
+                    />
+                    Floor
+                  </span>
+                </div>
               </div>
-              <div className="flex items-center gap-3">
-                <span
-                  className={`font-mono-num tabular-nums font-semibold ${
-                    line.lineType === 'EXPECTED_RECEIPT' ? 'text-[#0F4C3A]' : 'text-[#A63A1F]'
+
+              {/* Multi-Spline SVG Trajectory Canvas */}
+              <div className="w-full overflow-hidden rounded-xl bg-surface border border-outline-border/70 p-2">
+                <svg
+                  viewBox={`0 0 ${svgChart.W} ${svgChart.H}`}
+                  className="w-full h-auto block"
+                  role="img"
+                  aria-label="Liquidity trajectory forecast across expected, optimistic, and conservative scenarios"
+                >
+                  <defs>
+                    <linearGradient id="cobaltAreaFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#2563EB" stopOpacity="0.24" />
+                      <stop offset="100%" stopColor="#2563EB" stopOpacity="0.02" />
+                    </linearGradient>
+                    <linearGradient id="crimsonBreachFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#BE123C" stopOpacity="0.16" />
+                      <stop offset="100%" stopColor="#BE123C" stopOpacity="0.03" />
+                    </linearGradient>
+                  </defs>
+
+                  {/* Horizontal gridlines + Y labels */}
+                  {svgChart.ticks.map((t, idx) => (
+                    <g key={idx}>
+                      <line
+                        x1={svgChart.padL}
+                        x2={svgChart.W - svgChart.padR}
+                        y1={t.y}
+                        y2={t.y}
+                        stroke="#E4E7F2"
+                        strokeDasharray="3 3"
+                      />
+                      <text
+                        x={svgChart.padL - 8}
+                        y={t.y + 4}
+                        textAnchor="end"
+                        fontSize="10"
+                        fill="#737686"
+                      >
+                        ₹{Math.round(t.val / 1000)}k
+                      </text>
+                    </g>
+                  ))}
+
+                  {/* Shaded danger zone below floor if breached */}
+                  {isShortfall && (
+                    <rect
+                      x={svgChart.padL}
+                      y={svgChart.floorY}
+                      width={svgChart.W - svgChart.padL - svgChart.padR}
+                      height={Math.max(0, svgChart.H - svgChart.padB - svgChart.floorY)}
+                      fill="url(#crimsonBreachFill)"
+                    />
+                  )}
+
+                  {/* Expected area fill */}
+                  <path d={svgChart.expArea} fill="url(#cobaltAreaFill)" />
+
+                  {/* Optimistic dashed Violet spline */}
+                  <path
+                    d={svgChart.optPath}
+                    fill="none"
+                    stroke="#712AE2"
+                    strokeWidth="2"
+                    strokeDasharray="5 5"
+                  />
+
+                  {/* Conservative dashed Slate spline */}
+                  <path
+                    d={svgChart.conPath}
+                    fill="none"
+                    stroke="#737686"
+                    strokeWidth="2"
+                    strokeDasharray="4 4"
+                  />
+
+                  {/* Expected solid Electric Cobalt spline */}
+                  <path
+                    d={svgChart.expPath}
+                    fill="none"
+                    stroke="#2563EB"
+                    strokeWidth="3"
+                    strokeLinecap="round"
+                  />
+
+                  {/* Live Reserve Floor Horizontal Threshold */}
+                  <line
+                    x1={svgChart.padL}
+                    x2={svgChart.W - svgChart.padR}
+                    y1={svgChart.floorY}
+                    y2={svgChart.floorY}
+                    stroke={isShortfall ? '#BE123C' : '#FBBF24'}
+                    strokeWidth="2.5"
+                    strokeDasharray="6 4"
+                  />
+
+                  {/* Reserve Floor Pill Label */}
+                  <g transform={`translate(${svgChart.padL + 8}, ${Math.max(14, svgChart.floorY - 18)})`}>
+                    <rect
+                      x="0"
+                      y="0"
+                      width="148"
+                      height="20"
+                      rx="10"
+                      fill={isShortfall ? '#BE123C' : '#FBBF24'}
+                    />
+                    <text
+                      x="74"
+                      y="13.5"
+                      textAnchor="middle"
+                      fontSize="10"
+                      fontWeight="700"
+                      fill={isShortfall ? '#FFFFFF' : '#0B1021'}
+                    >
+                      Floor: ₹{Number(reserveFloorRupees || 0).toLocaleString('en-IN')}
+                    </text>
+                  </g>
+
+                  {/* End-point Marker */}
+                  <circle
+                    cx={svgChart.expEndPt.x}
+                    cy={svgChart.expEndPt.y}
+                    r="5"
+                    fill="#2563EB"
+                    stroke="#FFFFFF"
+                    strokeWidth="2"
+                  />
+
+                  {/* X-Axis Labels */}
+                  {svgChart.xLabels.map((lbl, i) => (
+                    <text
+                      key={lbl}
+                      x={svgChart.toX(i)}
+                      y={svgChart.H - 8}
+                      textAnchor="middle"
+                      fontSize="10"
+                      fill="#737686"
+                    >
+                      {lbl}
+                    </text>
+                  ))}
+                </svg>
+              </div>
+
+              {/* Interactive Draggable Reserve Buffer Slider */}
+              <div
+                className={`p-4 sm:p-5 rounded-2xl border space-y-3.5 transition-colors ${
+                  isShortfall
+                    ? 'bg-status-shortfall-bg/70 border-error-crimson/30'
+                    : 'bg-surface border-outline-border'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sliders
+                      className={`w-4 h-4 ${
+                        isShortfall ? 'text-error-crimson' : 'text-primary-container'
+                      }`}
+                    />
+                    <span className="font-display text-sm font-bold text-on-surface">
+                      Interactive Reserve Floor Simulator
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`font-display text-lg font-extrabold tabular-nums ${
+                        isShortfall ? 'text-error-crimson' : 'text-primary'
+                      }`}
+                    >
+                      ₹{Number(reserveFloorRupees || 0).toLocaleString('en-IN')}
+                    </span>
+                    {isShortfall && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReserveFloorRupees(String(liveScenarios.safeFloorCeilingRupees))
+                        }
+                        className="px-3 py-1 rounded-full bg-midnight-surface text-midnight-text-primary hover:bg-midnight-container text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
+                      >
+                        <Wand2 className="w-3 h-3 text-tertiary-soft" />
+                        <span>Auto-tune Safe Floor</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <input
+                  type="range"
+                  min={0}
+                  max={liveScenarios.sliderMaxRupees}
+                  step={500}
+                  value={Math.min(
+                    liveScenarios.sliderMaxRupees,
+                    Math.max(0, Number(reserveFloorRupees) || 0)
+                  )}
+                  onChange={(e) => setReserveFloorRupees(e.target.value)}
+                  aria-label="Safety Reserve Floor slider in rupees"
+                  className={`w-full h-2 rounded-full cursor-pointer ${
+                    isShortfall ? 'accent-[#BE123C]' : 'accent-[#2563EB]'
                   }`}
-                >
-                  {line.lineType === 'EXPECTED_RECEIPT' ? '+' : '-'}₹
-                  {line.estimateAmountRupees.toLocaleString('en-IN')}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
-                  className="p-1.5 text-[#5A655E] hover:text-[#A63A1F]"
-                  aria-label="Remove plan line"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      3000,
+                      5000,
+                      10000,
+                      20000,
+                      Math.max(25000, Math.ceil((liveScenarios.safeFloorCeilingRupees + 3000) / 1000) * 1000),
+                    ]
+                      .filter((v, i, arr) => arr.indexOf(v) === i)
+                      .map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setReserveFloorRupees(String(preset))}
+                          className={`px-2.5 py-1 rounded-full font-semibold tabular-nums transition-colors ${
+                            Number(reserveFloorRupees) === preset
+                              ? isShortfall
+                                ? 'bg-error-crimson text-white'
+                                : 'bg-primary-container text-on-primary'
+                              : 'bg-surface-container-lowest border border-outline-border text-on-surface-variant hover:border-primary-container'
+                          }`}
+                        >
+                          ₹{(preset / 1000).toFixed(0)}k
+                        </button>
+                      ))}
+                  </div>
+                  <span className="text-outline">
+                    Max safe floor: ₹{liveScenarios.safeFloorCeilingRupees.toLocaleString('en-IN')}
+                  </span>
+                </div>
+              </div>
+
+              {/* 3 Forecast Scenario Cards */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                {(['EXPECTED', 'CONSERVATIVE', 'OPTIMISTIC'] as const).map((key) => {
+                  const sc = liveScenarios[key];
+                  const selected = activeScenario === key;
+                  const scBreach = sc.repaymentGapPaise > 0;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setActiveScenario(key)}
+                      className={`text-left p-4 rounded-2xl border transition-all space-y-2 ${
+                        selected
+                          ? 'bg-midnight-surface text-midnight-text-primary border-midnight-border shadow-lg'
+                          : 'bg-surface hover:bg-surface-container-low border-outline-border text-on-surface'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span
+                          className={`text-[11px] font-bold uppercase tracking-wider ${
+                            selected
+                              ? key === 'OPTIMISTIC'
+                                ? 'text-secondary-fixed-dim'
+                                : 'text-primary-fixed-dim'
+                              : 'text-outline'
+                          }`}
+                        >
+                          {key === 'EXPECTED'
+                            ? 'Expected'
+                            : key === 'CONSERVATIVE'
+                              ? 'Conservative'
+                              : 'Optimistic'}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            scBreach
+                              ? 'bg-status-shortfall-bg text-status-shortfall-text'
+                              : 'bg-status-confirmed-bg text-status-confirmed-text'
+                          }`}
+                        >
+                          {scBreach ? 'Gap' : 'Covered'}
+                        </span>
+                      </div>
+                      <p
+                        className={`font-display text-lg font-extrabold tabular-nums ${
+                          selected ? 'text-midnight-text-primary' : 'text-on-surface'
+                        }`}
+                      >
+                        {formatPaise(sc.forecastCashForDebtPaise)}
+                      </p>
+                      <p
+                        className={`text-[11px] ${
+                          selected ? 'text-midnight-text-variant' : 'text-on-surface-variant'
+                        }`}
+                      >
+                        {sc.multiplierLabel} ·{' '}
+                        {scBreach
+                          ? `Shortfall ${formatPaise(sc.repaymentGapPaise)}`
+                          : `Headroom +${formatPaise(sc.headroomAboveReservePaise)}`}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Compact Plan Window & Assumptions Strip */}
+              <div className="pt-3 border-t border-outline-border grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+                <div>
+                  <label className="block font-semibold text-on-surface-variant mb-1">
+                    Start Date
+                  </label>
+                  <input
+                    type="date"
+                    value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                    className="w-full min-h-[40px] px-2.5 py-1.5 tabular-nums bg-surface border border-outline-border rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-on-surface-variant mb-1">
+                    End Date
+                  </label>
+                  <input
+                    type="date"
+                    value={endDate}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    className="w-full min-h-[40px] px-2.5 py-1.5 tabular-nums bg-surface border border-outline-border rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-on-surface-variant mb-1">
+                    Reserve Floor (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={reserveFloorRupees}
+                    onChange={(e) => setReserveFloorRupees(e.target.value)}
+                    className="w-full min-h-[40px] px-2.5 py-1.5 tabular-nums bg-surface border border-outline-border rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-on-surface-variant mb-1">
+                    Haircut (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={60}
+                    value={conservativeHaircutPct}
+                    onChange={(e) => setConservativeHaircutPct(e.target.value)}
+                    className="w-full min-h-[40px] px-2.5 py-1.5 tabular-nums bg-surface border border-outline-border rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-on-surface-variant mb-1">
+                    Optimistic Lift (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={50}
+                    value={optimisticLiftPct}
+                    onChange={(e) => setOptimisticLiftPct(e.target.value)}
+                    className="w-full min-h-[40px] px-2.5 py-1.5 tabular-nums bg-surface border border-outline-border rounded-xl"
+                  />
+                </div>
               </div>
             </div>
-          ))}
-          {lines.length === 0 && (
-            <p className="py-4 text-xs text-[#5A655E]">
-              No planned cash lines yet. Add expected receipts and essential outflows above, then
-              save to compare scenarios.
-            </p>
           )}
+        </div>
+
+        {/* LEFT 4 COLS: Expected Inflows, Committed Outflows & Munshi Forecasting Advice */}
+        <div className="lg:col-span-4 lg:order-1 space-y-5">
+          {/* Add Forecast Event Form */}
+          <div className="bg-surface-container-lowest border border-outline-border/80 rounded-2xl p-5 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)] space-y-3.5">
+            <h2 className="font-display text-sm font-bold text-on-surface">
+              Add Forecast Cash Event
+            </h2>
+            <form onSubmit={handleAddLine} className="space-y-2.5 text-xs">
+              <select
+                value={newLineType}
+                onChange={(e) => setNewLineType(e.target.value as CashPlanLineDto['lineType'])}
+                className="w-full min-h-[40px] px-3 py-2 border border-outline-border rounded-xl bg-surface"
+              >
+                <option value="EXPECTED_RECEIPT">Expected Inflow (+)</option>
+                <option value="ESSENTIAL_OUTFLOW">Essential Outflow (-)</option>
+                <option value="COMMITTED_OUTFLOW">Committed Outflow (-)</option>
+                <option value="PLANNED_HOUSEHOLD">Household Allocation (Private -)</option>
+              </select>
+              <input
+                type="text"
+                required
+                value={newLineLabel}
+                onChange={(e) => setNewLineLabel(e.target.value)}
+                placeholder="Label (e.g., Festival bulk order)"
+                className="w-full min-h-[40px] px-3 py-2 border border-outline-border rounded-xl bg-surface"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={newLineAmount}
+                  onChange={(e) => setNewLineAmount(e.target.value)}
+                  placeholder="Amount ₹"
+                  className="w-full min-h-[40px] px-3 py-2 tabular-nums border border-outline-border rounded-xl bg-surface"
+                />
+                <input
+                  type="date"
+                  required
+                  value={newLineDate}
+                  onChange={(e) => setNewLineDate(e.target.value)}
+                  className="w-full min-h-[40px] px-2.5 py-2 tabular-nums border border-outline-border rounded-xl bg-surface"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full min-h-[40px] py-2 rounded-full bg-primary-container hover:bg-primary-deep text-on-primary font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Forecast Event</span>
+              </button>
+            </form>
+          </div>
+
+          {/* Expected Inflows & Committed Outflows List */}
+          <div className="bg-surface-container-lowest border border-outline-border/80 rounded-2xl p-5 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)] space-y-4">
+            <div className="flex items-center justify-between">
+              <span className="font-display text-sm font-bold text-on-surface">
+                Scheduled Plan Lines ({lines.length})
+              </span>
+              <span className="text-[11px] font-semibold text-outline">
+                {inflowLines.length} in · {outflowLines.length} out
+              </span>
+            </div>
+
+            <div className="divide-y divide-outline-border/70 max-h-80 overflow-y-auto pr-1">
+              {lines.map((line, idx) => {
+                const isReceipt = line.lineType === 'EXPECTED_RECEIPT';
+                const isHousehold = line.lineType === 'PLANNED_HOUSEHOLD';
+                return (
+                  <div
+                    key={`${line.label}-${idx}`}
+                    className="py-2.5 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div
+                        className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                          isHousehold
+                            ? 'bg-status-draft-bg text-status-draft-text'
+                            : isReceipt
+                              ? 'bg-status-confirmed-bg text-status-confirmed-text'
+                              : 'bg-status-shortfall-bg text-status-shortfall-text'
+                        }`}
+                      >
+                        {isHousehold ? (
+                          <Lock className="w-3.5 h-3.5" />
+                        ) : isReceipt ? (
+                          <ArrowDownLeft className="w-3.5 h-3.5" />
+                        ) : (
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="font-semibold text-on-surface truncate">{line.label}</p>
+                        <p className="text-[10px] text-outline truncate">
+                          {line.lineDate} ·{' '}
+                          {isHousehold ? 'Private Household' : line.lineType.replace(/_/g, ' ')}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span
+                        className={`font-bold tabular-nums ${
+                          isReceipt ? 'text-status-confirmed-text' : 'text-error-crimson'
+                        }`}
+                      >
+                        {isReceipt ? '+' : '-'}₹{line.estimateAmountRupees.toLocaleString('en-IN')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                        className="p-1 text-outline hover:text-error-crimson"
+                        aria-label="Remove plan line"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+              {lines.length === 0 && (
+                <p className="py-4 text-xs text-outline">
+                  No planned lines yet. Add expected receipts and outflows above, then save.
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Midnight Sapphire AI Forecasting Synthesis Card (Royal Violet Accent) */}
+          <div className="bg-midnight-surface text-midnight-text-primary rounded-2xl p-5 shadow-xl relative overflow-hidden space-y-2.5">
+            <div className="absolute -top-10 -right-10 w-36 h-36 rounded-full bg-secondary-container/30 blur-[70px] pointer-events-none" />
+            <div className="relative z-10 flex items-center gap-2">
+              <div className="w-7 h-7 rounded-lg bg-secondary/30 border border-secondary-container/50 flex items-center justify-center text-secondary-fixed-dim">
+                <Sparkles className="w-4 h-4" />
+              </div>
+              <span className="text-xs font-bold uppercase tracking-wider text-secondary-fixed-dim">
+                Munshi Forecast Guidance
+              </span>
+            </div>
+            <p className="relative z-10 text-xs text-midnight-text-variant leading-relaxed">
+              {isShortfall
+                ? `Your ₹${Number(reserveFloorRupees || 0).toLocaleString('en-IN')} safety floor exceeds projected surplus after debt obligations. Lower the reserve target to ₹${liveScenarios?.safeFloorCeilingRupees.toLocaleString('en-IN') ?? '0'} or shift non-essential supplier outlays.`
+                : `Your liquidity curve stays comfortably above the ₹${Number(reserveFloorRupees || 0).toLocaleString('en-IN')} floor across the ${horizonDays}-day window while preserving household draw privacy.`}
+            </p>
+          </div>
         </div>
       </div>
     </div>

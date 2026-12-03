@@ -1,6 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { signInWithPopup, signOut as firebaseSignOut } from 'firebase/auth';
-import { auth, googleProvider } from '../firebase';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { apiRequest, setApiAccessToken } from '../lib/apiClient';
 
 export type PlatformRole = 'VENDOR' | 'LENDER_OFFICER' | 'LENDER_ADMIN' | 'PLATFORM_ADMIN';
@@ -85,6 +83,7 @@ interface PlatformContextValue {
   route: string;
   navigate: (path: string) => void;
   isLoadingSession: boolean;
+  pendingLaunchRole: 'VENDOR' | 'LENDER_OFFICER' | 'PLATFORM_ADMIN' | null;
   isAuthenticated: boolean;
   user: SessionUser | null;
   vendor: VendorRecord | null;
@@ -111,6 +110,9 @@ const PlatformContext = createContext<PlatformContextValue | null>(null);
 export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [route, setRoute] = useState<string>(() => window.location.pathname || '/');
   const [isLoadingSession, setIsLoadingSession] = useState<boolean>(false);
+  const [pendingLaunchRole, setPendingLaunchRole] = useState<
+    'VENDOR' | 'LENDER_OFFICER' | 'PLATFORM_ADMIN' | null
+  >(null);
   const [user, setUser] = useState<SessionUser | null>(null);
   const [vendor, setVendor] = useState<VendorRecord | null>(null);
   const [businesses, setBusinesses] = useState<BusinessRecord[]>([]);
@@ -120,6 +122,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     useState<SessionPayload['institutionMember']>(null);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [dataRevision, setDataRevision] = useState<number>(0);
+  const usedFirebaseAuthRef = useRef<boolean>(false);
 
   const navigate = useCallback((path: string) => {
     if (window.location.pathname !== path) {
@@ -208,15 +211,23 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const loginWithDemoRole = useCallback(
     async (role: 'VENDOR' | 'LENDER_OFFICER' | 'PLATFORM_ADMIN') => {
+      setPendingLaunchRole(role);
       setIsLoadingSession(true);
+      const startedAt = Date.now();
       try {
         const payload = await apiRequest<SessionPayload>('/auth/demo-session', {
           method: 'POST',
           body: { role },
         });
+        const elapsed = Date.now() - startedAt;
+        const minVisualMs = 360;
+        if (elapsed < minVisualMs) {
+          await new Promise((r) => window.setTimeout(r, minVisualMs - elapsed));
+        }
         applyAuthSession(payload);
       } finally {
         setIsLoadingSession(false);
+        setPendingLaunchRole(null);
       }
     },
     [applyAuthSession]
@@ -224,17 +235,25 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const loginWithGoogle = useCallback(
     async (preferredRole: 'VENDOR' | 'LENDER_OFFICER' | 'PLATFORM_ADMIN' = 'VENDOR') => {
+      setPendingLaunchRole(preferredRole);
       setIsLoadingSession(true);
       try {
-        const cred = await signInWithPopup(auth, googleProvider);
-        const idToken = await cred.user.getIdToken();
+        const { signInWithGoogleAndGetIdToken } = await import('../lib/firebaseAuthClient');
+        const idToken = await signInWithGoogleAndGetIdToken();
+        usedFirebaseAuthRef.current = true;
+        const startedAt = Date.now();
         const payload = await apiRequest<SessionPayload>('/auth/firebase-session', {
           method: 'POST',
           body: { idToken, preferredRole },
         });
+        const elapsed = Date.now() - startedAt;
+        if (elapsed < 360) {
+          await new Promise((r) => window.setTimeout(r, 360 - elapsed));
+        }
         applyAuthSession(payload);
       } finally {
         setIsLoadingSession(false);
+        setPendingLaunchRole(null);
       }
     },
     [applyAuthSession]
@@ -249,10 +268,14 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setInstitution(null);
     setInstitutionMember(null);
     setNotifications([]);
-    try {
-      await firebaseSignOut(auth);
-    } catch {
-      // ignore if signed in via OTP/demo
+    if (usedFirebaseAuthRef.current) {
+      usedFirebaseAuthRef.current = false;
+      try {
+        const { signOutFirebaseIfLoaded } = await import('../lib/firebaseAuthClient');
+        await signOutFirebaseIfLoaded();
+      } catch {
+        // ignore if signed in via OTP/demo
+      }
     }
     navigate('/');
   }, [navigate]);
@@ -288,6 +311,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         route,
         navigate,
         isLoadingSession,
+        pendingLaunchRole,
         isAuthenticated: Boolean(user),
         user,
         vendor,

@@ -897,6 +897,7 @@ cashbookAndPlansRouter.post('/cash-plans', requireAuth, async (req: AuthedReques
       .where(eq(cashPlanLines.planId, savedPlan.id))
       .orderBy(asc(cashPlanLines.lineDate));
 
+    setImmediate(() => void processOutboxBatchOnce());
     return res.status(201).json({ plan: savedPlan, lines: savedLines, summary, intelligence });
   } catch (err) {
     console.error('POST /cash-plans error:', err);

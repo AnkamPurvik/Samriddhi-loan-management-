@@ -1,32 +1,57 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import {
   Home,
-  BookOpen,
+  Store,
   Landmark,
-  TrendingUp,
-  FileBarChart2,
+  PiggyBank,
+  BarChart3,
   User,
   Bell,
   HelpCircle,
   LogOut,
+  Plus,
   X,
+  ChevronDown,
+  Wallet,
 } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext';
 import { OfflineIndicator, PWAInstallButton } from './PWAControls';
 import { VendorHomeV0 } from './vendor/VendorHomeV0';
-import { VendorBusinessV1 } from './vendor/VendorBusinessV1';
-import { VendorLoansV2 } from './vendor/VendorLoansV2';
-import { VendorCashPlanV3 } from './vendor/VendorCashPlanV3';
-import { VendorReportsV4 } from './vendor/VendorReportsV4';
-import { VendorProfileV5 } from './vendor/VendorProfileV5';
+import { ensureDevanagariFontLoaded } from '../utils/loadHindiFont';
+
+const VendorBusinessV1 = lazy(() =>
+  import('./vendor/VendorBusinessV1').then((m) => ({ default: m.VendorBusinessV1 }))
+);
+const VendorLoansV2 = lazy(() =>
+  import('./vendor/VendorLoansV2').then((m) => ({ default: m.VendorLoansV2 }))
+);
+const VendorCashPlanV3 = lazy(() =>
+  import('./vendor/VendorCashPlanV3').then((m) => ({ default: m.VendorCashPlanV3 }))
+);
+const VendorReportsV4 = lazy(() =>
+  import('./vendor/VendorReportsV4').then((m) => ({ default: m.VendorReportsV4 }))
+);
+const VendorProfileV5 = lazy(() =>
+  import('./vendor/VendorProfileV5').then((m) => ({ default: m.VendorProfileV5 }))
+);
+
+const VendorTabFallback: React.FC = () => (
+  <div className="space-y-4 animate-pulse" aria-hidden="true">
+    <div className="h-36 rounded-2xl bg-surface-container-lowest border border-outline-border" />
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="h-44 rounded-2xl bg-surface-container-lowest border border-outline-border" />
+      <div className="h-44 rounded-2xl bg-surface-container-lowest border border-outline-border" />
+    </div>
+  </div>
+);
 
 const VENDOR_TABS = [
-  { id: 'home', path: '/app/home', label: 'Home', icon: Home },
-  { id: 'business', path: '/app/business', label: 'Business', icon: BookOpen },
-  { id: 'loans', path: '/app/loans', label: 'Loans', icon: Landmark },
-  { id: 'cash-plan', path: '/app/cash-plan', label: 'Cash Plan', icon: TrendingUp },
-  { id: 'reports', path: '/app/reports', label: 'Reports', icon: FileBarChart2 },
-  { id: 'profile', path: '/app/profile', label: 'Profile', icon: User },
+  { id: 'home', path: '/app/home', label: 'Home', hiLabel: 'होम', icon: Home },
+  { id: 'business', path: '/app/business', label: 'Business', hiLabel: 'व्यापार', icon: Store },
+  { id: 'loans', path: '/app/loans', label: 'Loans', hiLabel: 'ऋण', icon: Landmark },
+  { id: 'cash-plan', path: '/app/cash-plan', label: 'Cash Plan', hiLabel: 'प्लान', icon: PiggyBank },
+  { id: 'reports', path: '/app/reports', label: 'Reports', hiLabel: 'रिपोर्ट', icon: BarChart3 },
+  { id: 'profile', path: '/app/profile', label: 'Profile', hiLabel: 'प्रोफ़ाइल', icon: User },
 ] as const;
 
 export const VendorWorkspace: React.FC = () => {
@@ -44,6 +69,9 @@ export const VendorWorkspace: React.FC = () => {
 
   const [showNotif, setShowNotif] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
+  const [lang, setLang] = useState<'en' | 'hi'>(() =>
+    typeof document !== 'undefined' && document.documentElement.dataset.lang === 'hi' ? 'hi' : 'en'
+  );
 
   const cleanRoute = route.split('?')[0];
   const activeTab =
@@ -52,139 +80,227 @@ export const VendorWorkspace: React.FC = () => {
 
   const unreadCount = notifications.filter((n) => !n.readAt).length;
 
+  useEffect(() => {
+    if (lang === 'hi') {
+      ensureDevanagariFontLoaded();
+    }
+  }, [lang]);
+
+  const toggleLanguage = () => {
+    const next = lang === 'en' ? 'hi' : 'en';
+    setLang(next);
+    if (next === 'hi') {
+      ensureDevanagariFontLoaded();
+    }
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.lang = next;
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-[#FBFBF9] text-[#17211C] flex flex-col">
+    <div className="min-h-screen bg-surface text-on-surface flex flex-col">
       <OfflineIndicator />
 
-      {/* Desktop + Mobile Top Header (single compact bar, ≤ 64px) */}
-      <header className="sticky top-0 z-30 bg-[#FBFBF9]/95 backdrop-blur-sm border-b border-[#E5E3DC]">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3">
-          {/* Zone 1: Brand + Multi-Business Switcher */}
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 lg:flex-initial">
-            <button
-              type="button"
-              onClick={() => navigate('/app/home')}
-              className="text-base sm:text-xl font-bold tracking-tight text-[#0F4C3A] font-editorial whitespace-nowrap shrink-0"
-            >
-              Samriddhi
-            </button>
-            {businesses.length > 0 && (
-              <select
-                aria-label="Switch active business"
-                value={activeBusinessId || ''}
-                onChange={(e) => setActiveBusinessId(e.target.value)}
-                className="min-w-0 w-full max-w-[135px] sm:max-w-[220px] min-h-[36px] px-2 py-1 text-xs font-medium bg-white border border-[#E5E3DC] rounded-lg text-[#17211C] truncate focus:outline-none focus:border-[#0F4C3A]"
-              >
-                {businesses.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.businessName}
-                  </option>
-                ))}
-              </select>
-            )}
+      {/* Desktop Left Navigation Rail (256px) */}
+      <aside className="hidden lg:flex fixed left-0 top-0 h-full w-64 bg-[#f2f3f7] border-r border-outline-border/70 z-40 flex-col pt-6 pb-6 px-4">
+        <button
+          type="button"
+          onClick={() => navigate('/app/home')}
+          className="flex items-center gap-3 px-2 mb-9 text-left"
+        >
+          <div className="w-9 h-9 rounded-xl bg-primary-container text-on-primary flex items-center justify-center shadow-sm shadow-primary-container/25 shrink-0">
+            <Wallet className="w-5 h-5" />
           </div>
+          <span className="font-display text-[20px] font-bold tracking-tight text-on-surface">
+            Samriddhi
+          </span>
+        </button>
 
-          {/* Zone 2: Desktop Navigation Switcher (V0–V5) */}
-          <nav
-            aria-label="Vendor Workspace Navigation"
-            className="hidden lg:flex items-center gap-1 shrink-0"
-          >
-            {VENDOR_TABS.map((t) => {
-              const isActive = activeTab.id === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => navigate(t.path)}
-                  className={`px-3 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                    isActive
-                      ? 'bg-[#0F4C3A] text-white'
-                      : 'text-[#4A5550] hover:text-[#17211C] hover:bg-[#F4F3EE]'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Zone 3: Compact Utility Actions */}
-          <div className="flex items-center gap-1 shrink-0">
-            <PWAInstallButton />
-
-            <button
-              type="button"
-              onClick={() => setShowNotif(true)}
-              className="relative min-w-[36px] min-h-[36px] sm:min-w-[40px] sm:min-h-[40px] flex items-center justify-center rounded-lg text-[#4A5550] hover:bg-[#F4F3EE]"
-              aria-label="Open notifications"
-            >
-              <Bell className="w-4 h-4" />
-              {unreadCount > 0 && (
-                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#D9822B]" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowHelp(true)}
-              className="hidden sm:flex min-w-[40px] min-h-[40px] items-center justify-center rounded-lg text-[#4A5550] hover:bg-[#F4F3EE]"
-              aria-label="Help & Accounting Guide"
-            >
-              <HelpCircle className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigate('/app/profile')}
-              className="lg:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#4A5550] hover:bg-[#F4F3EE]"
-              aria-label="Profile & Settings"
-            >
-              <User className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void logout()}
-              className="min-h-[38px] px-2.5 py-1.5 text-xs font-medium text-[#4A5550] hover:text-[#A63A1F] hover:bg-[#F4F3EE] rounded-lg inline-flex items-center gap-1"
-              title={`Sign out (${user?.fullName || 'Vendor'})`}
-            >
-              <LogOut className="w-4 h-4" />
-              <span className="hidden sm:inline">Sign Out</span>
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {/* Main Content Area (padded bottom on mobile for fixed nav bar) */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10">
-        {activeTab.id === 'home' && <VendorHomeV0 />}
-        {activeTab.id === 'business' && <VendorBusinessV1 />}
-        {activeTab.id === 'loans' && <VendorLoansV2 />}
-        {activeTab.id === 'cash-plan' && <VendorCashPlanV3 />}
-        {activeTab.id === 'reports' && <VendorReportsV4 />}
-        {activeTab.id === 'profile' && <VendorProfileV5 />}
-      </main>
-
-      {/* Mobile Fixed Bottom Navigation Bar (5 core tabs, ≥44px touch targets, ≤64px height) */}
-      <nav
-        aria-label="Mobile Bottom Navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-[#E5E3DC] h-16 px-1"
-      >
-        <div className="grid grid-cols-5 h-full max-w-lg mx-auto">
-          {VENDOR_TABS.slice(0, 5).map((t) => {
+        <nav aria-label="Vendor Workspace Navigation" className="flex-1 flex flex-col gap-1.5">
+          {VENDOR_TABS.map((t) => {
             const Icon = t.icon;
             const isActive = activeTab.id === t.id;
             return (
               <button
                 key={t.id}
                 type="button"
+                aria-current={isActive ? 'page' : undefined}
                 onClick={() => navigate(t.path)}
-                className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[11px] font-medium transition-colors ${
-                  isActive ? 'text-[#0F4C3A] font-semibold' : 'text-[#5A655E]'
+                className={`flex items-center gap-3 px-4 py-2.5 rounded-xl text-sm transition-all ${
+                  isActive
+                    ? 'bg-primary-container text-on-primary-container font-bold shadow-sm shadow-primary-container/25'
+                    : 'font-semibold text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface'
                 }`}
               >
-                <Icon className="w-5 h-5" />
-                <span>{t.label}</span>
+                <Icon className="w-5 h-5 shrink-0" />
+                <span>{lang === 'hi' ? t.hiLabel : t.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="pt-4">
+          <button
+            type="button"
+            onClick={() => navigate('/app/business?action=add')}
+            className="w-full h-12 rounded-full bg-primary-container hover:bg-primary-deep text-on-primary font-semibold text-sm flex items-center justify-center gap-1.5 shadow-md shadow-primary-container/25 transition-colors"
+          >
+            <Plus className="w-5 h-5" />
+            <span>{lang === 'hi' ? 'एंट्री जोड़ें' : 'Add entry'}</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Layout Column (offset by 256px on desktop) */}
+      <div className="lg:pl-64 flex flex-col flex-1 min-w-0">
+        {/* Top Fixed Header (Desktop & Mobile) */}
+        <header className="fixed top-0 left-0 lg:left-64 right-0 z-30 pt-safe bg-surface/95 lg:bg-surface-container-lowest/95 backdrop-blur-xl shadow-[0_1px_8px_rgba(11,16,33,0.04)] border-b border-outline-border/60">
+          <div className="h-16 px-4 lg:px-8 max-w-[1280px] mx-auto flex items-center justify-between gap-2 sm:gap-4">
+            {/* Left: Mobile Brand + Business Switcher Pill */}
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 lg:flex-initial">
+              <button
+                type="button"
+                onClick={() => navigate('/app/home')}
+                aria-label="Samriddhi Home"
+                className="lg:hidden w-8 h-8 rounded-lg bg-primary-container text-on-primary flex items-center justify-center shrink-0 shadow-sm"
+              >
+                <Wallet className="w-4 h-4" />
+              </button>
+
+              <div className="flex items-center min-w-0">
+                {businesses.length > 0 ? (
+                  <div className="relative inline-flex items-center max-w-[165px] sm:max-w-[260px]">
+                    <select
+                      aria-label="Switch active business"
+                      value={activeBusinessId || ''}
+                      onChange={(e) => setActiveBusinessId(e.target.value)}
+                      className="appearance-none w-full h-9 lg:h-10 pl-3 pr-8 rounded-full bg-surface-container-low lg:bg-surface-container-lowest border border-outline-border/80 text-xs sm:text-sm font-semibold text-on-surface truncate hover:bg-surface-container transition-colors focus:outline-none focus:ring-2 focus:ring-primary-container"
+                    >
+                      {businesses.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.businessName}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="w-4 h-4 text-on-surface-variant pointer-events-none absolute right-2.5 shrink-0" />
+                  </div>
+                ) : (
+                  <span className="font-display text-sm font-bold text-on-surface truncate">
+                    Samriddhi
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Right: Utility Controls */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <PWAInstallButton />
+
+              <button
+                type="button"
+                onClick={toggleLanguage}
+                aria-label="Switch language"
+                className="h-9 sm:h-10 px-2.5 sm:px-3 rounded-full bg-surface-container-low hover:bg-surface-container text-on-surface text-xs font-semibold transition-colors whitespace-nowrap"
+              >
+                <span className={lang === 'en' ? 'text-primary-container font-bold' : ''}>EN</span>
+                <span className="mx-1 text-outline">/</span>
+                <span className={lang === 'hi' ? 'text-primary-container font-bold' : ''}>अ</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowNotif(true)}
+                className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low transition-colors"
+                aria-label="Open notifications"
+              >
+                <Bell className="w-5 h-5" />
+                {unreadCount > 0 && (
+                  <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-primary-container" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowHelp(true)}
+                className="hidden sm:flex w-10 h-10 rounded-full items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low transition-colors"
+                aria-label="Help & Accounting Guide"
+              >
+                <HelpCircle className="w-5 h-5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigate('/app/profile')}
+                aria-label="Profile & Settings"
+                title={user?.fullName || 'Vendor Profile'}
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-primary text-on-primary flex items-center justify-center shrink-0 hover:bg-primary-deep transition-colors"
+              >
+                <User className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="h-9 sm:h-10 px-2.5 sm:px-3 rounded-full text-xs font-semibold text-on-surface-variant hover:text-error-crimson hover:bg-status-shortfall-bg inline-flex items-center gap-1 transition-colors"
+                title={`Sign out (${user?.fullName || 'Vendor'})`}
+              >
+                <LogOut className="w-4 h-4" />
+                <span className="hidden md:inline">Sign out</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Main Content Area */}
+        <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 lg:px-8 pt-20 pb-36 lg:pb-12">
+          {activeTab.id === 'home' && <VendorHomeV0 />}
+          <Suspense fallback={<VendorTabFallback />}>
+            {activeTab.id === 'business' && <VendorBusinessV1 />}
+            {activeTab.id === 'loans' && <VendorLoansV2 />}
+            {activeTab.id === 'cash-plan' && <VendorCashPlanV3 />}
+            {activeTab.id === 'reports' && <VendorReportsV4 />}
+            {activeTab.id === 'profile' && <VendorProfileV5 />}
+          </Suspense>
+        </main>
+      </div>
+
+      {/* Mobile Floating Command Pill (+ Add entry) in Lower 40% Thumb Zone */}
+      <div className="lg:hidden fixed bottom-24 right-4 z-40 pb-safe">
+        <button
+          type="button"
+          onClick={() => navigate('/app/business?action=add')}
+          className="h-12 px-4 rounded-full bg-primary-container hover:bg-primary-deep text-on-primary font-semibold text-sm flex items-center gap-1.5 shadow-[0_8px_24px_rgba(37,99,235,0.38)] active:scale-[0.98] transition-all"
+        >
+          <Plus className="w-5 h-5" />
+          <span>{lang === 'hi' ? 'एंट्री जोड़ें' : 'Add entry'}</span>
+        </button>
+      </div>
+
+      {/* Mobile Floating Frosted Bottom Dock (6 Routes) */}
+      <nav
+        aria-label="Mobile Bottom Navigation"
+        className="lg:hidden fixed bottom-4 inset-x-3 z-40 pb-safe"
+      >
+        <div className="h-16 px-1.5 rounded-full bg-surface-container-lowest/80 backdrop-blur-xl shadow-[0_8px_32px_rgba(11,16,33,0.10)] border border-outline-border/90 flex items-center justify-around max-w-lg mx-auto">
+          {VENDOR_TABS.map((t) => {
+            const Icon = t.icon;
+            const isActive = activeTab.id === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                aria-current={isActive ? 'page' : undefined}
+                onClick={() => navigate(t.path)}
+                className={`flex flex-col items-center justify-center gap-0.5 min-w-[46px] h-12 px-2 rounded-full transition-all ${
+                  isActive
+                    ? 'bg-primary-container text-on-primary-container font-semibold shadow-sm'
+                    : 'text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="text-[10px] leading-none font-semibold truncate max-w-[52px]">
+                  {lang === 'hi' ? t.hiLabel : t.label}
+                </span>
               </button>
             );
           })}
@@ -193,36 +309,39 @@ export const VendorWorkspace: React.FC = () => {
 
       {/* Notifications Drawer */}
       {showNotif && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex justify-end">
-          <div className="bg-white w-full max-w-md h-full flex flex-col border-l border-[#E5E3DC]">
-            <div className="p-5 border-b border-[#E5E3DC] flex items-center justify-between">
-              <h2 className="text-base font-semibold text-[#17211C]">
-                Alerts &amp; Notifications ({unreadCount} unread)
+        <div className="fixed inset-0 z-50 bg-midnight-surface/45 backdrop-blur-xs flex justify-end">
+          <div className="bg-surface-container-lowest w-full max-w-md h-full flex flex-col border-l border-outline-border shadow-2xl">
+            <div className="p-5 border-b border-outline-border flex items-center justify-between">
+              <h2 className="font-display text-base font-bold text-on-surface">
+                Alerts &amp; notifications ({unreadCount} unread)
               </h2>
               <button
                 type="button"
                 onClick={() => setShowNotif(false)}
-                className="p-2 text-[#5A655E] hover:text-[#17211C]"
+                className="w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface"
+                aria-label="Close notifications"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto divide-y divide-[#E5E3DC] p-4">
+            <div className="flex-1 overflow-y-auto divide-y divide-outline-border p-4">
               {notifications.length === 0 ? (
-                <p className="text-xs text-[#5A655E] py-6 text-center">No notifications yet.</p>
+                <p className="text-xs text-on-surface-variant py-8 text-center">
+                  No notifications yet. You are all caught up.
+                </p>
               ) : (
                 notifications.map((n) => (
                   <div
                     key={n.id}
-                    className={`py-3.5 space-y-1 text-xs ${n.readAt ? 'opacity-65' : ''}`}
+                    className={`py-3.5 space-y-1.5 text-xs ${n.readAt ? 'opacity-65' : ''}`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-[#17211C]">{n.title}</span>
-                      <span className="text-[11px] text-[#5A655E]">
+                      <span className="font-semibold text-on-surface">{n.title}</span>
+                      <span className="text-[11px] text-on-surface-variant tabular-nums">
                         {new Date(n.createdAt).toLocaleDateString()}
                       </span>
                     </div>
-                    <p className="text-[#4A5550] leading-relaxed">{n.message}</p>
+                    <p className="text-on-surface-variant leading-relaxed">{n.message}</p>
                     <div className="flex items-center gap-3 pt-1">
                       {n.actionRoute && (
                         <button
@@ -232,7 +351,7 @@ export const VendorWorkspace: React.FC = () => {
                             setShowNotif(false);
                             navigate(n.actionRoute!);
                           }}
-                          className="text-xs font-semibold text-[#0F4C3A] hover:underline"
+                          className="text-xs font-semibold text-primary-container hover:underline"
                         >
                           Open
                         </button>
@@ -241,7 +360,7 @@ export const VendorWorkspace: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void markNotificationRead(n.id)}
-                          className="text-xs text-[#5A655E] hover:text-[#17211C]"
+                          className="text-xs text-on-surface-variant hover:text-on-surface"
                         >
                           Mark read
                         </button>
@@ -257,28 +376,33 @@ export const VendorWorkspace: React.FC = () => {
 
       {/* Help Modal */}
       {showHelp && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-          <div className="bg-white border border-[#E5E3DC] rounded-xl max-w-md w-full p-6 space-y-3 text-xs">
-            <div className="flex items-center justify-between pb-2 border-b border-[#E5E3DC]">
-              <h3 className="text-base font-semibold text-[#17211C]">
+        <div className="fixed inset-0 z-50 bg-midnight-surface/45 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface-container-lowest border border-outline-border rounded-[20px] max-w-md w-full p-6 space-y-3.5 text-xs shadow-2xl">
+            <div className="flex items-center justify-between pb-3 border-b border-outline-border">
+              <h3 className="font-display text-base font-bold text-on-surface">
                 Samriddhi Accounting Guardrails
               </h3>
-              <button type="button" onClick={() => setShowHelp(false)} className="p-1">
+              <button
+                type="button"
+                onClick={() => setShowHelp(false)}
+                className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-surface-container-low"
+                aria-label="Close help dialog"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-[#4A5550] leading-relaxed">
-              <strong>1. Loans Are Liabilities:</strong> Disbursed loan capital is tracked as
-              reserved funds—never added to your earned shop sales.
+            <p className="text-on-surface-variant leading-relaxed">
+              <strong className="text-on-surface">1. Loans Are Liabilities:</strong> Disbursed loan
+              capital is tracked as reserved funds—never added to your earned shop sales.
             </p>
-            <p className="text-[#4A5550] leading-relaxed">
-              <strong>2. Household Firewall:</strong> Family spending reduces your personal buffer
-              without inflating business operating expenses and stays private from lenders by
-              default.
+            <p className="text-on-surface-variant leading-relaxed">
+              <strong className="text-on-surface">2. Household Firewall:</strong> Family spending
+              reduces your personal buffer without inflating business operating expenses and stays
+              private from lenders by default.
             </p>
-            <p className="text-[#4A5550] leading-relaxed">
-              <strong>3. Reversal-Safe Ledger:</strong> Mistakes are corrected via offsetting
-              reversals so your financial audit trail stays trustworthy.
+            <p className="text-on-surface-variant leading-relaxed">
+              <strong className="text-on-surface">3. Reversal-Safe Ledger:</strong> Mistakes are
+              corrected via offsetting reversals so your financial audit trail stays trustworthy.
             </p>
           </div>
         </div>

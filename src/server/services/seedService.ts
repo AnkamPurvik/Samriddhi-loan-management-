@@ -79,6 +79,7 @@ export async function ensureDemoDataSeeded(): Promise<{ seeded: boolean }> {
     .limit(1);
 
   if (existingDemoUser.length > 0) {
+    await ensureExpandedLenderCohortSeeded();
     return { seeded: false };
   }
 
@@ -776,4 +777,769 @@ async function seedDemoDataInternal(): Promise<void> {
   // 12. Compute initial Financial Summaries, Forecast Snapshots, Risk Assessments & Recommendations
   await recomputeBusinessIntelligence(bizMain.id, { emitAlerts: false });
   await recomputeBusinessIntelligence(bizWholesale.id, { emitAlerts: false });
+
+  // 13. Enrich with 5 additional diverse micro-entrepreneurs across risk & consent tiers
+  await ensureExpandedLenderCohortSeeded();
+}
+
+/**
+ * Idempotently seeds 5 additional micro-entrepreneurs (totaling 6 borrowers under Sankalp MFI)
+ * spanning ON_TRACK, ATTENTION, POTENTIAL_SHORTFALL, and CONSENT_REVOKED tiers.
+ * Safe to run on already-seeded databases without altering Ananya Devi's existing data.
+ */
+async function ensureExpandedLenderCohortSeeded(): Promise<void> {
+  const COHORT_SENTINEL_MOBILE = '+91 98201 55101';
+  const alreadySeeded = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.mobile, COHORT_SENTINEL_MOBILE))
+    .limit(1);
+  if (alreadySeeded.length > 0) return;
+
+  const [inst] = await db
+    .select()
+    .from(institutions)
+    .where(eq(institutions.registrationCode, 'NBFC-MFI-2026-SK01'))
+    .limit(1);
+  const [lenderUser] = await db
+    .select()
+    .from(users)
+    .where(eq(users.mobile, DEMO_MOBILES.LENDER))
+    .limit(1);
+  if (!inst || !lenderUser) return;
+
+  const instProds = await db
+    .select()
+    .from(loanProducts)
+    .where(eq(loanProducts.institutionId, inst.id));
+  const prodMicro = instProds.find((p) => p.loanStructure === 'MICROLOAN') || instProds[0];
+  const prodEquip = instProds.find((p) => p.loanStructure === 'TERM_LOAN') || instProds[0];
+  if (!prodMicro || !prodEquip) return;
+
+  interface CohortSpec {
+    mobile: string;
+    email: string;
+    fullName: string;
+    badgeCode: string;
+    businessName: string;
+    businessType: string;
+    location: string;
+    operatingYears: number;
+    operatingDays: string[];
+    openingCash: number;
+    openingBank: number;
+    cashReserved: number;
+    txs: Array<{
+      d: number;
+      type: 'INCOME' | 'BUSINESS_EXPENSE' | 'HOUSEHOLD_DRAW';
+      mode: 'UPI' | 'CASH';
+      cat: string;
+      desc: string;
+      amt: number;
+      prov: 'CONFIRMED' | 'DAILY_CLOSE' | 'MANUAL';
+    }>;
+    planFloor: number;
+    planReceipts: number;
+    planEssential: number;
+    planCommitted: number;
+    planHousehold: number;
+    loan: {
+      code: string;
+      purpose: string;
+      principal: number;
+      rate: number;
+      tenure: number;
+      structure: 'MICROLOAN' | 'TERM_LOAN';
+      disbursedDaysAgo: number;
+      confirmedCount: number;
+      nextDueInDays: number;
+      exception?: {
+        type: 'NEEDS_REVIEW' | 'VENDOR_REPORTED';
+        daysAgoDue: number;
+        shortfallRupees?: number;
+        utr: string;
+        note: string;
+      };
+    };
+    application?: {
+      code: string;
+      amount: number;
+      tenure: number;
+      purpose: string;
+      status: 'SUBMITTED' | 'APPROVED' | 'DOCUMENTS_REQUIRED';
+      useOfFunds: { equipmentPaise: number; inventoryPaise: number; workingCapitalPaise: number };
+      docName: string;
+      docType: string;
+      docStatus: 'VERIFIED' | 'PENDING';
+    };
+    consentRevoked?: boolean;
+  }
+
+  const specs: CohortSpec[] = [
+    {
+      mobile: '+91 98201 55101',
+      email: 'ramesh.dairy@samriddhi.demo',
+      fullName: 'Ramesh Choudhary',
+      badgeCode: 'VND-102',
+      businessName: 'Ramesh Dairy & Sweets',
+      businessType: 'Dairy & Sweets',
+      location: 'Sanganer, Jaipur',
+      operatingYears: 6,
+      operatingDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+      openingCash: 6800,
+      openingBank: 11200,
+      cashReserved: 7500,
+      txs: [
+        { d: 11, type: 'INCOME', mode: 'UPI', cat: 'Daily Sales', desc: 'Morning milk & paneer counter', amt: 5200, prov: 'CONFIRMED' },
+        { d: 11, type: 'BUSINESS_EXPENSE', mode: 'CASH', cat: 'Stock/Raw Materials', desc: 'Farm milk supply delivery', amt: 2800, prov: 'MANUAL' },
+        { d: 9, type: 'INCOME', mode: 'UPI', cat: 'Bulk Order', desc: 'Wedding mithai box order', amt: 7400, prov: 'CONFIRMED' },
+        { d: 9, type: 'BUSINESS_EXPENSE', mode: 'UPI', cat: 'Stock/Raw Materials', desc: 'Ghee, khoya & packaging trays', amt: 3900, prov: 'CONFIRMED' },
+        { d: 7, type: 'INCOME', mode: 'CASH', cat: 'Daily Sales', desc: 'Walk-in sweets counter', amt: 4800, prov: 'DAILY_CLOSE' },
+        { d: 6, type: 'HOUSEHOLD_DRAW', mode: 'CASH', cat: 'Household Groceries', desc: 'Family groceries (private)', amt: 1400, prov: 'MANUAL' },
+        { d: 5, type: 'INCOME', mode: 'UPI', cat: 'Daily Sales', desc: 'UPI QR dairy & curd sales', amt: 5600, prov: 'CONFIRMED' },
+        { d: 4, type: 'BUSINESS_EXPENSE', mode: 'UPI', cat: 'Electricity & Utilities', desc: 'Cold-storage chiller power bill', amt: 3200, prov: 'CONFIRMED' },
+        { d: 3, type: 'INCOME', mode: 'UPI', cat: 'Daily Sales', desc: 'Weekend festive counter', amt: 6900, prov: 'CONFIRMED' },
+        { d: 2, type: 'BUSINESS_EXPENSE', mode: 'CASH', cat: 'Stock/Raw Materials', desc: 'Daily fresh milk procurement', amt: 3100, prov: 'MANUAL' },
+        { d: 1, type: 'INCOME', mode: 'CASH', cat: 'Daily Sales', desc: 'Counter cash receipts', amt: 4400, prov: 'DAILY_CLOSE' },
+        { d: 0, type: 'INCOME', mode: 'UPI', cat: 'Daily Sales', desc: 'Morning QR batch', amt: 4100, prov: 'CONFIRMED' },
+      ],
+      planFloor: 5000,
+      planReceipts: 42000,
+      planEssential: 21000,
+      planCommitted: 4500,
+      planHousehold: 3500,
+      loan: {
+        code: 'LN-SK-2026-02',
+        purpose: 'Stainless steel milk chiller & display counter',
+        principal: 40000,
+        rate: 18,
+        tenure: 6,
+        structure: 'MICROLOAN',
+        disbursedDaysAgo: 70,
+        confirmedCount: 2,
+        nextDueInDays: 4,
+      },
+    },
+    {
+      mobile: '+91 98201 55102',
+      email: 'kavita.kirana@samriddhi.demo',
+      fullName: 'Kavita Sharma',
+      badgeCode: 'VND-103',
+      businessName: 'Kavita General & Kirana',
+      businessType: 'Kirana & Grocery',
+      location: 'Mansarovar, Jaipur',
+      operatingYears: 3,
+      operatingDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+      openingCash: 2800,
+      openingBank: 2400,
+      cashReserved: 2200,
+      txs: [
+        { d: 10, type: 'INCOME', mode: 'UPI', cat: 'Daily Sales', desc: 'Grocery QR receipts', amt: 2300, prov: 'CONFIRMED' },
+        { d: 10, type: 'BUSINESS_EXPENSE', mode: 'UPI', cat: 'Stock/Raw Materials', desc: 'Atta, pulses & oil wholesale', amt: 3400, prov: 'CONFIRMED' },
+        { d: 8, type: 'INCOME', mode: 'CASH', cat: 'Daily Sales', desc: 'Neighborhood counter cash', amt: 2100, prov: 'DAILY_CLOSE' },
+        { d: 7, type: 'BUSINESS_EXPENSE', mode: 'CASH', cat: 'Shop Rent', desc: 'Monthly kirana shop rent', amt: 3200, prov: 'MANUAL' },
+        { d: 5, type: 'INCOME', mode: 'UPI', cat: 'Daily Sales', desc: 'Evening UPI sales', amt: 2650, prov: 'CONFIRMED' },
+        { d: 4, type: 'HOUSEHOLD_DRAW', mode: 'CASH', cat: 'School Fees', desc: 'Children tuition fee (private)', amt: 1500, prov: 'MANUAL' },
+        { d: 3, type: 'INCOME', mode: 'CASH', cat: 'Daily Sales', desc: 'Daily counter cash', amt: 2450, prov: 'DAILY_CLOSE' },
+        { d: 2, type: 'BUSINESS_EXPENSE', mode: 'CASH', cat: 'Stock/Raw Materials', desc: 'FMCG & snacks replenishment', amt: 2900, prov: 'MANUAL' },
+        { d: 1, type: 'INCOME', mode: 'UPI', cat: 'Daily Sales', desc: 'Morning & evening QR batch', amt: 2700, prov: 'CONFIRMED' },
+        { d: 0, type: 'INCOME', mode: 'CASH', cat: 'Daily Sales', desc: 'Walk-in counter sales', amt: 1950, prov: 'DAILY_CLOSE' },
+      ],
+      planFloor: 3500,
+      planReceipts: 21000,
+      planEssential: 13500,
+      planCommitted: 4200,
+      planHousehold: 2800,
+      loan: {
+        code: 'LN-SK-2026-03',
+        purpose: 'Festive staples & cooking oil bulk inventory',
+        principal: 30000,
+        rate: 18,
+        tenure: 6,
+        structure: 'MICROLOAN',
+        disbursedDaysAgo: 62,
+        confirmedCount: 1,
+        nextDueInDays: 2,
+        exception: {
+          type: 'VENDOR_REPORTED',
+          daysAgoDue: -2,
+          utr: 'UTR-KV-441022',
+          note: 'Vendor logged UPI repayment ahead of due date; awaiting bank settlement webhook.',
+        },
+      },
+      application: {
+        code: 'APP-2026-415',
+        amount: 20000,
+        tenure: 6,
+        purpose: 'Winter dry fruits & packaged grain inventory expansion',
+        status: 'SUBMITTED',
+        useOfFunds: {
+          equipmentPaise: rupeesToPaise(2000),
+          inventoryPaise: rupeesToPaise(15000),
+          workingCapitalPaise: rupeesToPaise(3000),
+        },
+        docName: 'kavita-udyam-certificate.txt',
+        docType: 'UDYAM_REGISTRATION',
+        docStatus: 'VERIFIED',
+      },
+    },
+    {
+      mobile: '+91 98201 55103',
+      email: 'imran.handloom@samriddhi.demo',
+      fullName: 'Imran Qureshi',
+      badgeCode: 'VND-104',
+      businessName: 'Imran Brass & Handloom Craft',
+      businessType: 'Handloom Artisan',
+      location: 'Bapu Bazaar, Jaipur',
+      operatingYears: 5,
+      operatingDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+      openingCash: 1600,
+      openingBank: 1200,
+      cashReserved: 900,
+      txs: [
+        { d: 11, type: 'INCOME', mode: 'UPI', cat: 'Daily Sales', desc: 'Hand-engraved brass lamps', amt: 2100, prov: 'CONFIRMED' },
+        { d: 10, type: 'BUSINESS_EXPENSE', mode: 'CASH', cat: 'Stock/Raw Materials', desc: 'Raw brass sheets & polish', amt: 3100, prov: 'MANUAL' },
+        { d: 8, type: 'INCOME', mode: 'CASH', cat: 'Daily Sales', desc: 'Export trader sample lot', amt: 2600, prov: 'DAILY_CLOSE' },
+        { d: 7, type: 'BUSINESS_EXPENSE', mode: 'UPI', cat: 'Shop Rent', desc: 'Workshop & loom shed rent', amt: 3500, prov: 'CONFIRMED' },
+        { d: 5, type: 'INCOME', mode: 'UPI', cat: 'Daily Sales', desc: 'Bazaar tourist counter', amt: 1800, prov: 'CONFIRMED' },
+        { d: 4, type: 'HOUSEHOLD_DRAW', mode: 'CASH', cat: 'Medical & Health', desc: 'Clinic & pharmacy visit (private)', amt: 1250, prov: 'MANUAL' },
+        { d: 3, type: 'BUSINESS_EXPENSE', mode: 'CASH', cat: 'Electricity & Utilities', desc: 'Buffing motor power bill', amt: 1650, prov: 'MANUAL' },
+        { d: 2, type: 'INCOME', mode: 'CASH', cat: 'Daily Sales', desc: 'Local craft stall sales', amt: 1950, prov: 'DAILY_CLOSE' },
+        { d: 1, type: 'BUSINESS_EXPENSE', mode: 'CASH', cat: 'Transport & Delivery', desc: 'Metal foundry cartage', amt: 850, prov: 'MANUAL' },
+        { d: 0, type: 'INCOME', mode: 'UPI', cat: 'Daily Sales', desc: 'Online artisan order', amt: 1400, prov: 'CONFIRMED' },
+      ],
+      planFloor: 3000,
+      planReceipts: 11000,
+      planEssential: 8800,
+      planCommitted: 3200,
+      planHousehold: 2400,
+      loan: {
+        code: 'LN-SK-2026-04',
+        purpose: 'Motorized brass lathe & handloom yarn stock',
+        principal: 45000,
+        rate: 16.5,
+        tenure: 12,
+        structure: 'TERM_LOAN',
+        disbursedDaysAgo: 72,
+        confirmedCount: 1,
+        nextDueInDays: 18,
+        exception: {
+          type: 'NEEDS_REVIEW',
+          daysAgoDue: 12,
+          shortfallRupees: 600,
+          utr: 'UTR-IM-772190',
+          note: 'Overdue installment #2 settled ₹600 short due to seasonal wholesale delay. Candidate for proactive restructuring.',
+        },
+      },
+    },
+    {
+      mobile: '+91 98201 55104',
+      email: 'suresh.hardware@samriddhi.demo',
+      fullName: 'Suresh Agarwal',
+      badgeCode: 'VND-105',
+      businessName: 'Suresh Electricals & Hardware',
+      businessType: 'Hardware & Electrical',
+      location: 'Vaishali Nagar, Jaipur',
+      operatingYears: 7,
+      operatingDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+      openingCash: 8400,
+      openingBank: 16500,
+      cashReserved: 11000,
+      txs: [
+        { d: 12, type: 'INCOME', mode: 'UPI', cat: 'Bulk Order', desc: 'Contractor wiring & MCB bundle', amt: 11500, prov: 'CONFIRMED' },
+        { d: 11, type: 'BUSINESS_EXPENSE', mode: 'UPI', cat: 'Stock/Raw Materials', desc: 'Havells & Polycab cable coils', amt: 7800, prov: 'CONFIRMED' },
+        { d: 9, type: 'INCOME', mode: 'UPI', cat: 'Daily Sales', desc: 'LED fixtures & switchboards', amt: 8400, prov: 'CONFIRMED' },
+        { d: 8, type: 'BUSINESS_EXPENSE', mode: 'UPI', cat: 'Shop Rent', desc: 'Showroom & godown rent', amt: 6200, prov: 'CONFIRMED' },
+        { d: 6, type: 'INCOME', mode: 'CASH', cat: 'Daily Sales', desc: 'Electrician walk-in counter', amt: 6200, prov: 'DAILY_CLOSE' },
+        { d: 5, type: 'HOUSEHOLD_DRAW', mode: 'UPI', cat: 'Household Groceries', desc: 'Home monthly expenses (private)', amt: 2500, prov: 'MANUAL' },
+        { d: 4, type: 'INCOME', mode: 'UPI', cat: 'Bulk Order', desc: 'Apartment inverter supply', amt: 12800, prov: 'CONFIRMED' },
+        { d: 3, type: 'BUSINESS_EXPENSE', mode: 'UPI', cat: 'Stock/Raw Materials', desc: 'Inverter batteries wholesale', amt: 8900, prov: 'CONFIRMED' },
+        { d: 2, type: 'INCOME', mode: 'UPI', cat: 'Daily Sales', desc: 'Retail QR receipts', amt: 7600, prov: 'CONFIRMED' },
+        { d: 1, type: 'BUSINESS_EXPENSE', mode: 'CASH', cat: 'Transport & Delivery', desc: 'Tempo delivery charges', amt: 1400, prov: 'MANUAL' },
+        { d: 0, type: 'INCOME', mode: 'UPI', cat: 'Daily Sales', desc: 'Morning contractor pickup', amt: 6900, prov: 'CONFIRMED' },
+      ],
+      planFloor: 8000,
+      planReceipts: 58000,
+      planEssential: 29000,
+      planCommitted: 6500,
+      planHousehold: 4000,
+      loan: {
+        code: 'LN-SK-2026-05',
+        purpose: 'Inverter & solar battery showroom stock line',
+        principal: 60000,
+        rate: 16.5,
+        tenure: 12,
+        structure: 'TERM_LOAN',
+        disbursedDaysAgo: 98,
+        confirmedCount: 3,
+        nextDueInDays: 9,
+      },
+      application: {
+        code: 'APP-2026-421',
+        amount: 50000,
+        tenure: 12,
+        purpose: 'Copper wiring & smart meter wholesale inventory expansion',
+        status: 'APPROVED',
+        useOfFunds: {
+          equipmentPaise: rupeesToPaise(8000),
+          inventoryPaise: rupeesToPaise(36000),
+          workingCapitalPaise: rupeesToPaise(6000),
+        },
+        docName: 'suresh-gst-filing-q3.txt',
+        docType: 'GST_RETURN',
+        docStatus: 'VERIFIED',
+      },
+    },
+    {
+      mobile: '+91 98201 55105',
+      email: 'deepa.kitchen@samriddhi.demo',
+      fullName: 'Deepa Verma',
+      badgeCode: 'VND-106',
+      businessName: 'Deepa Street Kitchen & Tiffin',
+      businessType: 'Food & Catering',
+      location: 'Malviya Nagar, Jaipur',
+      operatingYears: 2,
+      operatingDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+      openingCash: 2400,
+      openingBank: 1900,
+      cashReserved: 1800,
+      txs: [
+        { d: 9, type: 'INCOME', mode: 'UPI', cat: 'Daily Sales', desc: 'Student & office tiffin subscriptions', amt: 3100, prov: 'CONFIRMED' },
+        { d: 8, type: 'BUSINESS_EXPENSE', mode: 'CASH', cat: 'Stock/Raw Materials', desc: 'Fresh vegetables & LPG refill', amt: 1750, prov: 'MANUAL' },
+        { d: 5, type: 'INCOME', mode: 'CASH', cat: 'Daily Sales', desc: 'Evening snacks stall counter', amt: 2400, prov: 'DAILY_CLOSE' },
+        { d: 3, type: 'BUSINESS_EXPENSE', mode: 'CASH', cat: 'Stock/Raw Materials', desc: 'Spices, flour & tiffin boxes', amt: 1350, prov: 'MANUAL' },
+        { d: 1, type: 'INCOME', mode: 'UPI', cat: 'Daily Sales', desc: 'UPI lunch box renewals', amt: 2900, prov: 'CONFIRMED' },
+      ],
+      planFloor: 2500,
+      planReceipts: 18500,
+      planEssential: 9800,
+      planCommitted: 2200,
+      planHousehold: 2000,
+      loan: {
+        code: 'LN-SK-2026-06',
+        purpose: 'Commercial twin-burner gas range & insulated carriers',
+        principal: 18000,
+        rate: 18,
+        tenure: 6,
+        structure: 'MICROLOAN',
+        disbursedDaysAgo: 45,
+        confirmedCount: 1,
+        nextDueInDays: 11,
+      },
+      application: {
+        code: 'APP-2026-428',
+        amount: 15000,
+        tenure: 6,
+        purpose: 'FSSAI kitchen upgrade & stainless tiffin fleet',
+        status: 'DOCUMENTS_REQUIRED',
+        useOfFunds: {
+          equipmentPaise: rupeesToPaise(10000),
+          inventoryPaise: rupeesToPaise(3500),
+          workingCapitalPaise: rupeesToPaise(1500),
+        },
+        docName: 'deepa-fssai-renewal-draft.txt',
+        docType: 'FSSAI_LICENSE',
+        docStatus: 'PENDING',
+      },
+      consentRevoked: true,
+    },
+  ];
+
+  for (const spec of specs) {
+    const [u] = await db
+      .insert(users)
+      .values({
+        mobile: spec.mobile,
+        email: spec.email,
+        fullName: spec.fullName,
+        role: 'VENDOR',
+        status: 'ACTIVE',
+        language: 'en',
+        accessibilityPrefs: { highContrast: false, largeText: false, simplifiedMode: false },
+        isDemo: true,
+      })
+      .returning();
+
+    const [v] = await db
+      .insert(vendors)
+      .values({
+        userId: u.id,
+        onboardingStatus: 'COMPLETED',
+        householdTrackingOptIn: true,
+        badgeCode: spec.badgeCode,
+        isDemo: true,
+      })
+      .returning();
+
+    const [biz] = await db
+      .insert(businesses)
+      .values({
+        vendorId: v.id,
+        businessName: spec.businessName,
+        businessType: spec.businessType,
+        location: spec.location,
+        operatingDaysPerWeek: spec.operatingDays.length,
+        operatingDays: spec.operatingDays,
+        operatingYears: spec.operatingYears,
+        openingCashPaise: rupeesToPaise(spec.openingCash),
+        openingBankPaise: rupeesToPaise(spec.openingBank),
+        openingDate: daysAgo(14),
+        cashReservedPaise: rupeesToPaise(spec.cashReserved),
+        isDemo: true,
+      })
+      .returning();
+
+    await db.insert(businessMemberships).values({
+      businessId: biz.id,
+      userId: u.id,
+      memberRole: 'OWNER',
+    });
+
+    await db.insert(transactions).values(
+      spec.txs.map((t) => ({
+        businessId: biz.id,
+        vendorId: v.id,
+        entryDate: daysAgo(t.d),
+        type: t.type,
+        paymentMode: t.mode,
+        categoryName: t.cat,
+        description: t.desc,
+        amountPaise: rupeesToPaise(t.amt),
+        isHouseholdDraw: t.type === 'HOUSEHOLD_DRAW',
+        provenance: t.prov,
+        status: 'POSTED',
+        isDemo: true,
+      }))
+    );
+
+    const [plan] = await db
+      .insert(cashPlans)
+      .values({
+        businessId: biz.id,
+        title: `30-Day Operating Cash Plan — ${spec.businessName}`,
+        startDate: daysAgo(0),
+        endDate: daysFromNow(30),
+        reserveFloorPaise: rupeesToPaise(spec.planFloor),
+        assumptions: {
+          conservativeHaircutPct: 25,
+          optimisticLiftPct: 15,
+          notes: 'Standard 3-scenario micro-enterprise liquidity plan.',
+        },
+        status: 'ACTIVE',
+      })
+      .returning();
+
+    await db.insert(cashPlanLines).values([
+      {
+        planId: plan.id,
+        lineDate: daysFromNow(10),
+        lineType: 'EXPECTED_RECEIPT',
+        label: 'Projected 30-Day Shop & UPI Sales',
+        estimateAmountPaise: rupeesToPaise(spec.planReceipts),
+        confidenceLabel: 'HISTORICAL_BENCHMARK',
+      },
+      {
+        planId: plan.id,
+        lineDate: daysFromNow(6),
+        lineType: 'ESSENTIAL_OUTFLOW',
+        label: 'Core Stock & Shop Rent',
+        estimateAmountPaise: rupeesToPaise(spec.planEssential),
+        confidenceLabel: 'CONFIRMED_EVENT',
+      },
+      {
+        planId: plan.id,
+        lineDate: daysFromNow(8),
+        lineType: 'COMMITTED_OUTFLOW',
+        label: 'Supplier & Helper Commitments',
+        estimateAmountPaise: rupeesToPaise(spec.planCommitted),
+        confidenceLabel: 'CONFIRMED_EVENT',
+      },
+      {
+        planId: plan.id,
+        lineDate: daysFromNow(15),
+        lineType: 'PLANNED_HOUSEHOLD',
+        label: 'Private Household Draw Allocation',
+        estimateAmountPaise: rupeesToPaise(spec.planHousehold),
+        confidenceLabel: 'ESTIMATE',
+      },
+    ]);
+
+    // Loan + Amortization Schedule
+    const { termsSnapshot, schedule } = generateAmortizationSchedulePaise({
+      sanctionedPrincipalPaise: rupeesToPaise(spec.loan.principal),
+      annualInterestRatePct: spec.loan.rate,
+      tenureMonths: spec.loan.tenure,
+      processingFeePct: 2,
+      interestMethod: 'REDUCING_BALANCE',
+      frequency: 'MONTHLY',
+      startDate: daysAgo(spec.loan.disbursedDaysAgo),
+    });
+
+    const repaidPrincipal = schedule
+      .slice(0, spec.loan.confirmedCount)
+      .reduce((sum, s) => sum + s.principalDuePaise, 0);
+
+    const [loanRow] = await db
+      .insert(loans)
+      .values({
+        loanCode: spec.loan.code,
+        vendorId: v.id,
+        businessId: biz.id,
+        institutionId: inst.id,
+        productId: spec.loan.structure === 'TERM_LOAN' ? prodEquip.id : prodMicro.id,
+        lenderName: inst.name,
+        loanPurpose: spec.loan.purpose,
+        loanStructure: spec.loan.structure,
+        interestMethod: 'REDUCING_BALANCE',
+        sanctionedPrincipalPaise: termsSnapshot.sanctionedPrincipalPaise,
+        processingFeePaise: termsSnapshot.processingFeePaise,
+        disbursedAmountPaise: termsSnapshot.disbursedAmountPaise,
+        outstandingPrincipalPaise: Math.max(
+          0,
+          termsSnapshot.sanctionedPrincipalPaise - repaidPrincipal
+        ),
+        annualInterestRatePct: spec.loan.rate.toFixed(2),
+        tenureMonths: spec.loan.tenure,
+        frequency: 'MONTHLY',
+        status: 'DISBURSED',
+        sourceType: 'LENDER_VERIFIED',
+        disbursedDate: daysAgo(spec.loan.disbursedDaysAgo),
+        isDemo: true,
+      })
+      .returning();
+
+    const [termsRow] = await db
+      .insert(loanTermsVersions)
+      .values({
+        loanId: loanRow.id,
+        versionNumber: 1,
+        termsSnapshot,
+        effectiveFrom: daysAgo(spec.loan.disbursedDaysAgo),
+      })
+      .returning();
+
+    // Strict liability disbursal log (never income)
+    await db.insert(transactions).values({
+      businessId: biz.id,
+      vendorId: v.id,
+      entryDate: daysAgo(spec.loan.disbursedDaysAgo),
+      type: 'LOAN_DISBURSAL',
+      paymentMode: 'BANK_TRANSFER',
+      categoryName: 'Loan Disbursal Reserve',
+      description: `Net loan disbursal ${spec.loan.code} (upfront fee deducted)`,
+      amountPaise: termsSnapshot.disbursedAmountPaise,
+      isHouseholdDraw: false,
+      provenance: 'CONFIRMED',
+      status: 'POSTED',
+      referenceId: spec.loan.code,
+      isDemo: true,
+    });
+
+    const insertedScheds = await db
+      .insert(repaymentSchedules)
+      .values(
+        schedule.map((s, idx) => {
+          const isConfirmed = idx < spec.loan.confirmedCount;
+          const isExceptionSlot = Boolean(spec.loan.exception) && idx === spec.loan.confirmedCount;
+          let dueDate: string;
+          if (isConfirmed) {
+            dueDate = daysAgo((spec.loan.confirmedCount - idx) * 30 + 4);
+          } else if (isExceptionSlot && spec.loan.exception) {
+            dueDate =
+              spec.loan.exception.daysAgoDue >= 0
+                ? daysAgo(spec.loan.exception.daysAgoDue)
+                : daysFromNow(Math.abs(spec.loan.exception.daysAgoDue));
+          } else {
+            const offset =
+              idx - spec.loan.confirmedCount - (spec.loan.exception ? 1 : 0);
+            dueDate = daysFromNow(spec.loan.nextDueInDays + Math.max(0, offset) * 30);
+          }
+
+          return {
+            loanId: loanRow.id,
+            termsVersionId: termsRow.id,
+            installmentNumber: s.installmentNumber,
+            dueDate,
+            frequency: 'MONTHLY',
+            principalDuePaise: s.principalDuePaise,
+            interestDuePaise: s.interestDuePaise,
+            feesDuePaise: 0,
+            totalDuePaise: s.totalDuePaise,
+            paidPrincipalPaise: isConfirmed ? s.principalDuePaise : 0,
+            paidInterestPaise: isConfirmed ? s.interestDuePaise : 0,
+            paidFeesPaise: 0,
+            paidTotalPaise: isConfirmed ? s.totalDuePaise : 0,
+            status: isConfirmed
+              ? 'CONFIRMED'
+              : isExceptionSlot && spec.loan.exception
+                ? spec.loan.exception.type
+                : 'SCHEDULED',
+          };
+        })
+      )
+      .returning();
+
+    // Confirmed payments
+    for (let i = 0; i < spec.loan.confirmedCount; i += 1) {
+      const sch = insertedScheds[i];
+      if (!sch) continue;
+      const [pmt] = await db
+        .insert(payments)
+        .values({
+          loanId: loanRow.id,
+          scheduleId: sch.id,
+          vendorId: v.id,
+          amountPaise: sch.totalDuePaise,
+          confirmedAmountPaise: sch.totalDuePaise,
+          paymentDate: sch.dueDate,
+          paymentMode: 'UPI',
+          referenceNumber: `UTR-${spec.loan.code.slice(-2)}-00${i + 1}`,
+          status: 'CONFIRMED',
+          providerCallbackId: `CB-${spec.loan.code}-00${i + 1}`,
+          reconciliationNote: 'Auto-matched exact UPI settlement.',
+          reconciledByUserId: lenderUser.id,
+          reconciledAt: new Date(Date.now() - (spec.loan.confirmedCount - i) * 28 * 86400000),
+        })
+        .returning();
+
+      await db.insert(paymentAllocations).values({
+        paymentId: pmt.id,
+        scheduleId: sch.id,
+        allocatedPrincipalPaise: sch.principalDuePaise,
+        allocatedInterestPaise: sch.interestDuePaise,
+        allocatedFeesPaise: 0,
+        allocatedTotalPaise: sch.totalDuePaise,
+      });
+    }
+
+    // Optional exception or vendor-reported payment
+    if (spec.loan.exception) {
+      const exSch = insertedScheds[spec.loan.confirmedCount];
+      if (exSch) {
+        await db.insert(payments).values({
+          loanId: loanRow.id,
+          scheduleId: exSch.id,
+          vendorId: v.id,
+          amountPaise: exSch.totalDuePaise,
+          confirmedAmountPaise:
+            spec.loan.exception.type === 'NEEDS_REVIEW' && spec.loan.exception.shortfallRupees
+              ? Math.max(10000, exSch.totalDuePaise - rupeesToPaise(spec.loan.exception.shortfallRupees))
+              : null,
+          paymentDate: daysAgo(Math.max(0, spec.loan.exception.daysAgoDue - 1)),
+          paymentMode: 'UPI',
+          referenceNumber: spec.loan.exception.utr,
+          status: spec.loan.exception.type,
+          reconciliationNote: spec.loan.exception.note,
+        });
+      }
+    }
+
+    // Optional Loan Application + Vault Doc
+    if (spec.application) {
+      const [appRow] = await db
+        .insert(loanApplications)
+        .values({
+          applicationCode: spec.application.code,
+          vendorId: v.id,
+          businessId: biz.id,
+          institutionId: inst.id,
+          productId: spec.application.amount >= 40000 ? prodEquip.id : prodMicro.id,
+          requestedAmountPaise: rupeesToPaise(spec.application.amount),
+          tenureMonths: spec.application.tenure,
+          purpose: spec.application.purpose,
+          useOfFunds: spec.application.useOfFunds,
+          status: spec.application.status,
+          decisionReason:
+            spec.application.status === 'APPROVED'
+              ? 'Strong 14-day UPI cashflow coverage (>3.5x EMI) and 100% confirmed repayment record.'
+              : spec.application.status === 'DOCUMENTS_REQUIRED'
+                ? 'Awaiting renewed FSSAI certificate and renewed consent grant.'
+                : null,
+        })
+        .returning();
+
+      const vaultFile = savePrivateObject({
+        folder: 'loan-documents',
+        fileName: spec.application.docName,
+        contentBuffer: Buffer.from(
+          `SAMRIDDHI VERIFIED DOCUMENT\nBusiness: ${spec.businessName}\nLocation: ${spec.location}\nDocument: ${spec.application.docType}\nApplication: ${spec.application.code}\n`,
+          'utf8'
+        ),
+      });
+
+      await db.insert(loanDocuments).values({
+        applicationId: appRow.id,
+        uploadedByUserId: u.id,
+        documentType: spec.application.docType,
+        fileName: spec.application.docName,
+        mimeType: 'text/plain',
+        sizeBytes: vaultFile.sizeBytes,
+        privateObjectKey: vaultFile.privateObjectKey,
+        reviewStatus: spec.application.docStatus,
+      });
+
+      await db.insert(loanStateHistory).values({
+        applicationId: appRow.id,
+        fromStatus: 'DRAFT',
+        toStatus: spec.application.status,
+        actorUserId: lenderUser.id,
+        actorRole: 'LENDER_OFFICER',
+        note: `Application ${spec.application.code} currently in ${spec.application.status}.`,
+      });
+    }
+
+    // Consent + Access Audit Event
+    const [consentRow] = await db
+      .insert(consents)
+      .values({
+        vendorId: v.id,
+        businessId: biz.id,
+        institutionId: inst.id,
+        purpose: 'LOAN_UNDERWRITING',
+        allowedScopes: [
+          'AGGREGATED_REVENUE',
+          'OPERATING_EXPENSES',
+          'REPAYMENT_HISTORY',
+          'READINESS_STATUS',
+        ],
+        includeHouseholdWithdrawals: false,
+        periodDays: 90,
+        expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
+        revokedAt: spec.consentRevoked ? new Date(Date.now() - 2 * 86400000) : null,
+      })
+      .returning();
+
+    await db.insert(consentAccessEvents).values({
+      consentId: consentRow.id,
+      vendorId: v.id,
+      businessId: biz.id,
+      institutionId: inst.id,
+      actorUserId: lenderUser.id,
+      actorName: lenderUser.fullName,
+      purpose: 'LOAN_UNDERWRITING',
+      requestedFields: [
+        'AGGREGATED_REVENUE',
+        'OPERATING_EXPENSES',
+        'REPAYMENT_HISTORY',
+        'READINESS_STATUS',
+        'HOUSEHOLD_DRAWS',
+      ],
+      returnedFields: spec.consentRevoked
+        ? []
+        : ['AGGREGATED_REVENUE', 'OPERATING_EXPENSES', 'REPAYMENT_HISTORY', 'READINESS_STATUS'],
+      blockedFields: spec.consentRevoked
+        ? [
+            'AGGREGATED_REVENUE',
+            'OPERATING_EXPENSES',
+            'REPAYMENT_HISTORY',
+            'READINESS_STATUS',
+            'HOUSEHOLD_DRAWS',
+          ]
+        : ['HOUSEHOLD_DRAWS'],
+      outcome: spec.consentRevoked ? 'DENY' : 'ALLOW',
+      denyReason: spec.consentRevoked ? 'CONSENT_REVOKED_OR_NOT_GRANTED' : null,
+    });
+
+    await recomputeBusinessIntelligence(biz.id, { emitAlerts: false });
+  }
 }

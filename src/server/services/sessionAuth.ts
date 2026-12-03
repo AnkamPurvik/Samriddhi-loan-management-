@@ -4,6 +4,7 @@ import { eq, and } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import { users, businessMemberships, institutionMembers } from '../../db/schema.ts';
 import { adminAuth } from '../../lib/firebase-admin.ts';
+import { serverResponseCache } from './responseCache.ts';
 
 const SESSION_SIGNING_KEY =
   process.env.SESSION_SIGNING_SECRET || crypto.randomBytes(32).toString('hex');
@@ -92,35 +93,43 @@ export const requireAuth = async (req: AuthedRequest, res: Response, next: NextF
       firebaseUid = decoded.uid;
     }
 
-    const rows = userId
-      ? await db.select().from(users).where(eq(users.id, userId)).limit(1)
-      : await db.select().from(users).where(eq(users.firebaseUid, firebaseUid!)).limit(1);
+    const cacheKey = userId ? `auth:uid:${userId}` : `auth:fb:${firebaseUid}`;
+    let authUser = serverResponseCache.get<AuthenticatedUser>(cacheKey);
 
-    if (!rows.length) {
-      return res.status(401).json({ error: 'Unauthorized: User account not registered.' });
+    if (!authUser) {
+      const rows = userId
+        ? await db.select().from(users).where(eq(users.id, userId)).limit(1)
+        : await db.select().from(users).where(eq(users.firebaseUid, firebaseUid!)).limit(1);
+
+      if (!rows.length) {
+        return res.status(401).json({ error: 'Unauthorized: User account not registered.' });
+      }
+
+      const row = rows[0];
+      authUser = {
+        id: row.id,
+        firebaseUid: row.firebaseUid,
+        email: row.email,
+        mobile: row.mobile,
+        fullName: row.fullName,
+        role: row.role as AuthenticatedUser['role'],
+        status: row.status,
+        language: row.language,
+        accessibilityPrefs: row.accessibilityPrefs || {
+          highContrast: false,
+          largeText: false,
+          simplifiedMode: false,
+        },
+        isDemo: row.isDemo,
+      };
+      serverResponseCache.set(cacheKey, authUser, 30_000, [`user:${row.id}`]);
     }
 
-    const row = rows[0];
-    if (row.status === 'SUSPENDED') {
+    if (authUser.status === 'SUSPENDED') {
       return res.status(403).json({ error: 'Forbidden: Account is suspended.' });
     }
 
-    req.authUser = {
-      id: row.id,
-      firebaseUid: row.firebaseUid,
-      email: row.email,
-      mobile: row.mobile,
-      fullName: row.fullName,
-      role: row.role as AuthenticatedUser['role'],
-      status: row.status,
-      language: row.language,
-      accessibilityPrefs: row.accessibilityPrefs || {
-        highContrast: false,
-        largeText: false,
-        simplifiedMode: false,
-      },
-      isDemo: row.isDemo,
-    };
+    req.authUser = authUser;
     return next();
   } catch (err) {
     console.error('Auth verification failed:', err);
@@ -143,19 +152,33 @@ export const requireRole = (...allowedRoles: AuthenticatedUser['role'][]) => {
 };
 
 export async function assertBusinessAccess(userId: string, businessId: string): Promise<boolean> {
+  const cacheKey = `biz-access:${userId}:${businessId}`;
+  const cached = serverResponseCache.get<boolean>(cacheKey);
+  if (cached !== undefined) return cached;
+
   const membership = await db
-    .select()
+    .select({ id: businessMemberships.id })
     .from(businessMemberships)
     .where(and(eq(businessMemberships.businessId, businessId), eq(businessMemberships.userId, userId)))
     .limit(1);
-  return membership.length > 0;
+  const allowed = membership.length > 0;
+  if (allowed) {
+    serverResponseCache.set(cacheKey, true, 60_000, [`user:${userId}`, `biz:${businessId}`]);
+  }
+  return allowed;
 }
 
 export async function resolveInstitutionForUser(userId: string): Promise<string | null> {
+  const cacheKey = `inst-member:${userId}`;
+  const cached = serverResponseCache.get<string | null>(cacheKey);
+  if (cached !== undefined) return cached;
+
   const rows = await db
-    .select()
+    .select({ institutionId: institutionMembers.institutionId })
     .from(institutionMembers)
     .where(eq(institutionMembers.userId, userId))
     .limit(1);
-  return rows[0]?.institutionId ?? null;
+  const instId = rows[0]?.institutionId ?? null;
+  serverResponseCache.set(cacheKey, instId, 60_000, [`user:${userId}`]);
+  return instId;
 }

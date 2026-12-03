@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import {
   Landmark,
   Plus,
@@ -9,6 +9,11 @@ import {
   AlertTriangle,
   X,
   ShieldCheck,
+  Award,
+  Wallet,
+  Sparkles,
+  FileText,
+  ArrowRight,
 } from 'lucide-react';
 import { usePlatform } from '../../context/PlatformContext';
 import { apiRequest, formatPaise, paiseToInputRupees } from '../../lib/apiClient';
@@ -120,12 +125,19 @@ interface PublicInstitution {
   }>;
 }
 
+const APP_STAGES = ['DRAFT', 'SUBMITTED', 'UNDER_REVIEW', 'APPROVED', 'SANCTIONED', 'DISBURSED'];
+
+function getStageIndex(status: string): number {
+  const idx = APP_STAGES.indexOf(status);
+  return idx >= 0 ? idx : 1;
+}
+
 export const VendorLoansV2: React.FC = () => {
   const { activeBusinessId, dataRevision, bumpDataRevision } = usePlatform();
-  const [subTab, setSubTab] = useState<'ACTIVE' | 'APPLICATIONS'>('ACTIVE');
   const [loans, setLoans] = useState<LoanRecord[]>([]);
   const [selectedLoanId, setSelectedLoanId] = useState<string | null>(null);
   const [applications, setApplications] = useState<LoanAppRecord[]>([]);
+  const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
   const [institutions, setInstitutions] = useState<PublicInstitution[]>([]);
   const [loading, setLoading] = useState(true);
   const [banner, setBanner] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
@@ -173,6 +185,11 @@ export const VendorLoansV2: React.FC = () => {
         prev && loansRes.loans.some((l) => l.id === prev) ? prev : loansRes.loans[0]?.id || null
       );
       setApplications(appsRes.applications);
+      setSelectedAppId((prev) =>
+        prev && appsRes.applications.some((a) => a.id === prev)
+          ? prev
+          : appsRes.applications[0]?.id || null
+      );
       setInstitutions(instRes.institutions);
       if (!appInstId && instRes.institutions[0]) {
         setAppInstId(instRes.institutions[0].id);
@@ -273,7 +290,6 @@ export const VendorLoansV2: React.FC = () => {
         },
       });
       setShowNewApp(false);
-      setSubTab('APPLICATIONS');
       setBanner({
         tone: 'ok',
         text: 'Loan application submitted to partner institution for review.',
@@ -346,45 +362,118 @@ export const VendorLoansV2: React.FC = () => {
   };
 
   const selectedLoan = loans.find((l) => l.id === selectedLoanId) || loans[0] || null;
+  const selectedApp = applications.find((a) => a.id === selectedAppId) || applications[0] || null;
   const activeInstitution = institutions.find((i) => i.id === appInstId);
 
+  const summary = useMemo(() => {
+    const totalOutstandingPaise = loans.reduce((sum, l) => sum + l.outstandingPrincipalPaise, 0);
+    const totalSanctionedPaise = loans.reduce((sum, l) => sum + l.sanctionedPrincipalPaise, 0);
+    const weightedApr =
+      totalOutstandingPaise > 0
+        ? loans.reduce((sum, l) => {
+            const apr =
+              l.termsVersions[0]?.termsSnapshot.effectiveAprPct ?? Number(l.annualInterestRatePct);
+            return sum + apr * l.outstandingPrincipalPaise;
+          }, 0) / totalOutstandingPaise
+        : loans[0]
+          ? Number(loans[0].annualInterestRatePct)
+          : 0;
+
+    let confirmedCount = 0;
+    let totalInstallments = 0;
+    let nextDue: { dueDate: string; amountPaise: number; loanCode: string } | null = null;
+
+    for (const loan of loans) {
+      for (const s of loan.schedule) {
+        totalInstallments += 1;
+        if (s.status === 'CONFIRMED') {
+          confirmedCount += 1;
+        } else if (!nextDue || s.dueDate < nextDue.dueDate) {
+          nextDue = {
+            dueDate: s.dueDate,
+            amountPaise: Math.max(0, s.totalDuePaise - s.paidTotalPaise),
+            loanCode: loan.loanCode,
+          };
+        }
+      }
+    }
+
+    const totalPipelinePaise = applications.reduce((sum, a) => sum + a.requestedAmountPaise, 0);
+
+    return {
+      totalOutstandingPaise,
+      totalSanctionedPaise,
+      weightedApr,
+      confirmedCount,
+      totalInstallments,
+      nextDue,
+      totalPipelinePaise,
+    };
+  }, [loans, applications]);
+
+  const selectedLoanProgressPct = selectedLoan
+    ? selectedLoan.sanctionedPrincipalPaise > 0
+      ? Math.min(
+          100,
+          Math.max(
+            0,
+            Math.round(
+              ((selectedLoan.sanctionedPrincipalPaise - selectedLoan.outstandingPrincipalPaise) /
+                selectedLoan.sanctionedPrincipalPaise) *
+                100
+            )
+          )
+        )
+      : 0
+    : 0;
+
+  const selectedNextOpenInstallment = selectedLoan?.schedule.find((s) => s.status !== 'CONFIRMED');
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <p className="text-xs font-medium text-[#5A655E]">
-            V2 Loans · Liability Register &amp; Application Pipeline
+    <div className="space-y-6 pb-6">
+      {/* Header */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="font-display text-2xl sm:text-[28px] font-extrabold text-on-surface tracking-tight leading-tight">
+              Loan Wallet &amp; Application Tracker
+            </h1>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-status-confirmed-bg text-status-confirmed-text text-xs font-semibold whitespace-nowrap shrink-0">
+              {loans.length} Active {loans.length === 1 ? 'Liability' : 'Liabilities'}
+            </span>
+          </div>
+          <p className="text-sm text-on-surface-variant">
+            Immutable principal &amp; fee disclosure register, installment reconciliation, and live
+            credit pipeline.
           </p>
-          <h1 className="text-2xl font-semibold text-[#17211C] font-editorial tracking-tight mt-0.5">
-            Loans, Repayments &amp; Applications
-          </h1>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={() => setShowAddLoan(true)}
-            className="min-h-[44px] px-3.5 py-2 text-xs font-semibold text-[#0F4C3A] bg-white border border-[#E5E3DC] hover:border-[#0F4C3A] rounded-lg inline-flex items-center gap-1.5"
+            className="min-h-[44px] px-4 py-2.5 rounded-full bg-surface-container-lowest border border-outline-border hover:bg-surface-container-low text-on-surface text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 shadow-xs transition-colors whitespace-nowrap"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-4 h-4 text-primary-container" />
             <span>Add Existing Loan</span>
           </button>
           <button
             type="button"
             onClick={() => setShowNewApp(true)}
-            className="min-h-[44px] px-4 py-2 text-xs font-semibold text-white bg-[#0F4C3A] hover:bg-[#135D43] rounded-lg inline-flex items-center gap-1.5"
+            className="min-h-[44px] px-5 py-2.5 rounded-full bg-primary-container hover:bg-primary-deep text-on-primary text-xs sm:text-sm font-semibold inline-flex items-center gap-2 shadow-md transition-colors whitespace-nowrap"
           >
             <Landmark className="w-4 h-4" />
-            <span>New Loan Application</span>
+            <span>Apply Working Capital</span>
           </button>
         </div>
       </div>
 
       {banner && (
         <div
-          className={`p-3.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${
+          className={`p-3.5 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 ${
             banner.tone === 'ok'
-              ? 'bg-[#F0F7F4] border-[#C8E0D6] text-[#0F4C3A]'
-              : 'bg-[#FDF2EF] border-[#F0C8BE] text-[#A63A1F]'
+              ? 'bg-status-confirmed-bg border-primary-fixed text-status-confirmed-text'
+              : 'bg-status-shortfall-bg border-error-crimson/25 text-status-shortfall-text'
           }`}
         >
           <span>{banner.text}</span>
@@ -394,382 +483,563 @@ export const VendorLoansV2: React.FC = () => {
         </div>
       )}
 
-      {/* Sub-Tabs */}
-      <div className="flex gap-1 border-b border-[#E5E3DC]">
-        <button
-          type="button"
-          onClick={() => setSubTab('ACTIVE')}
-          className={`min-h-[44px] px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
-            subTab === 'ACTIVE'
-              ? 'border-[#0F4C3A] text-[#0F4C3A]'
-              : 'border-transparent text-[#5A655E]'
-          }`}
-        >
-          Active &amp; Existing Loans ({loans.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setSubTab('APPLICATIONS')}
-          className={`min-h-[44px] px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
-            subTab === 'APPLICATIONS'
-              ? 'border-[#0F4C3A] text-[#0F4C3A]'
-              : 'border-transparent text-[#5A655E]'
-          }`}
-        >
-          Loan Applications ({applications.length})
-        </button>
+      {/* 3 Summary Metric Bento Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <div className="bg-surface-container-lowest rounded-2xl p-5 border border-outline-border/80 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)] space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-outline">
+              Total Outstanding Liabilities
+            </span>
+            <div className="w-8 h-8 rounded-xl bg-status-confirmed-bg text-status-confirmed-text flex items-center justify-center">
+              <Wallet className="w-4 h-4" />
+            </div>
+          </div>
+          <p className="font-display text-3xl font-extrabold text-on-surface tabular-nums tracking-tight">
+            {formatPaise(summary.totalOutstandingPaise)}
+          </p>
+          <p className="text-xs text-on-surface-variant">
+            {summary.nextDue
+              ? `Next due ${summary.nextDue.dueDate} (${formatPaise(summary.nextDue.amountPaise)})`
+              : 'No upcoming scheduled installments'}
+          </p>
+        </div>
+
+        <div className="bg-surface-container-lowest rounded-2xl p-5 border border-outline-border/80 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)] space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-outline">
+              Weighted APR &amp; Track Record
+            </span>
+            <div className="w-8 h-8 rounded-xl bg-status-reported-bg text-status-reported-text flex items-center justify-center">
+              <Award className="w-4 h-4" />
+            </div>
+          </div>
+          <div className="flex items-baseline gap-2.5">
+            <p className="font-display text-3xl font-extrabold text-on-surface tabular-nums tracking-tight">
+              {summary.weightedApr.toFixed(1)}%
+            </p>
+            <span className="px-2.5 py-0.5 rounded-full bg-status-reported-bg text-status-reported-text text-[11px] font-bold">
+              {summary.confirmedCount}/{summary.totalInstallments} Confirmed
+            </span>
+          </div>
+          <p className="text-xs text-on-surface-variant">
+            Principal reduces only upon lender or provider confirmation.
+          </p>
+        </div>
+
+        <div className="bg-surface-container-lowest rounded-2xl p-5 border border-outline-border/80 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)] space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-outline">
+              Active Credit Pipeline
+            </span>
+            <div className="w-8 h-8 rounded-xl bg-secondary-fixed text-secondary flex items-center justify-center">
+              <Sparkles className="w-4 h-4" />
+            </div>
+          </div>
+          <div className="flex items-baseline gap-2.5">
+            <p className="font-display text-3xl font-extrabold text-on-surface tabular-nums tracking-tight">
+              {formatPaise(summary.totalPipelinePaise)}
+            </p>
+            <span className="text-xs font-semibold text-secondary">
+              {applications.length} {applications.length === 1 ? 'app' : 'apps'}
+            </span>
+          </div>
+          <p className="text-xs text-on-surface-variant">
+            Supporting documents stored in short-lived signed vault.
+          </p>
+        </div>
       </div>
 
-      {subTab === 'ACTIVE' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Left Rail: Multi-Loan Register */}
-          <div className="lg:col-span-4 space-y-3">
-            {loading ? (
-              <div className="h-32 bg-white border border-[#E5E3DC] rounded-xl animate-pulse" />
-            ) : loans.length === 0 ? (
-              <div className="bg-white border border-[#E5E3DC] rounded-xl p-5 text-xs text-[#5A655E]">
-                No loans tracked for this business yet. Click &ldquo;Add Existing Loan&rdquo; to
-                capture any current MFI, SHG, or bank credit line.
-              </div>
-            ) : (
-              loans.map((loan) => (
-                <button
-                  key={loan.id}
-                  type="button"
-                  onClick={() => setSelectedLoanId(loan.id)}
-                  className={`w-full text-left p-4 rounded-xl border transition-colors ${
-                    selectedLoan?.id === loan.id
-                      ? 'bg-[#F0F7F4] border-[#0F4C3A]'
-                      : 'bg-white border-[#E5E3DC] hover:border-[#0F4C3A]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-xs text-[#5A655E]">
-                    <span className="font-mono-num font-semibold text-[#0F4C3A]">
-                      {loan.loanCode}
-                    </span>
-                    <span>{loan.status}</span>
-                  </div>
-                  <p className="text-sm font-semibold text-[#17211C] mt-1">{loan.lenderName}</p>
-                  <p className="text-xs text-[#5A655E] mt-0.5">
-                    {loan.loanPurpose} · {loan.annualInterestRatePct}% p.a. · {loan.frequency}
-                  </p>
-                  <div className="mt-3 pt-2.5 border-t border-[#E5E3DC] flex items-center justify-between text-xs">
-                    <span className="text-[#5A655E]">Outstanding</span>
-                    <span className="font-mono-num tabular-nums font-semibold text-[#17211C]">
+      {/* 12-Col Split Workspace: Left 7 Cols Active Loans + Right 5 Cols Live Application Tracker */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* LEFT 7 COLS: Active Contracts & Selected Loan Spotlight */}
+        <div className="lg:col-span-7 space-y-5">
+          {/* Loan Selector Pills */}
+          {loans.length > 1 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {loans.map((loan) => {
+                const active = selectedLoan?.id === loan.id;
+                return (
+                  <button
+                    key={loan.id}
+                    type="button"
+                    onClick={() => setSelectedLoanId(loan.id)}
+                    className={`min-h-[38px] px-4 py-1.5 rounded-full text-xs font-semibold transition-colors inline-flex items-center gap-2 ${
+                      active
+                        ? 'bg-midnight-surface text-midnight-text-primary shadow-sm'
+                        : 'bg-surface-container-lowest border border-outline-border text-on-surface-variant hover:border-primary-container'
+                    }`}
+                  >
+                    <span>{loan.lenderName}</span>
+                    <span className="tabular-nums opacity-80">
                       {formatPaise(loan.outstandingPrincipalPaise)}
                     </span>
-                  </div>
-                </button>
-              ))
-            )}
-          </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-          {/* Right Panel: Selected Loan Detail, Schedule & Payment Allocations */}
-          <div className="lg:col-span-8 space-y-5">
-            {selectedLoan && (
-              <>
-                <div className="bg-white border border-[#E5E3DC] rounded-xl p-5 space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-[#E5E3DC]">
-                    <div>
-                      <p className="text-xs text-[#5A655E]">
-                        {selectedLoan.loanCode} · {selectedLoan.sourceType.replace(/_/g, ' ')} ·{' '}
-                        {selectedLoan.interestMethod.replace('_', ' ')}
-                      </p>
-                      <h2 className="text-lg font-semibold text-[#17211C] mt-0.5">
-                        {selectedLoan.lenderName} — {selectedLoan.loanPurpose}
-                      </h2>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextOpen = selectedLoan.schedule.find(
-                          (s) => s.status !== 'CONFIRMED'
-                        );
-                        setPayTarget({ loan: selectedLoan, sched: nextOpen });
-                        setPayAmountRupees(
-                          nextOpen
-                            ? String(
-                                paiseToInputRupees(
-                                  Math.max(0, nextOpen.totalDuePaise - nextOpen.paidTotalPaise)
-                                )
-                              )
-                            : ''
-                        );
-                        setPayRef(`UTR-${Date.now().toString().slice(-6)}`);
-                      }}
-                      className="min-h-[42px] px-4 py-2 text-xs font-semibold text-white bg-[#0F4C3A] hover:bg-[#135D43] rounded-lg"
-                    >
-                      Record Payment
-                    </button>
-                  </div>
+          {loading ? (
+            <div className="h-56 bg-surface-container-lowest border border-outline-border rounded-2xl animate-pulse" />
+          ) : !selectedLoan ? (
+            <div className="bg-surface-container-lowest border border-outline-border rounded-2xl p-6 text-xs text-on-surface-variant">
+              No loans tracked for this business yet. Click &ldquo;Add Existing Loan&rdquo; to
+              capture any current MFI, SHG, or bank credit line.
+            </div>
+          ) : (
+            <>
+              {/* Midnight Sapphire Spotlight Loan Card */}
+              <div className="bg-midnight-surface text-midnight-text-primary rounded-2xl p-6 shadow-xl relative overflow-hidden space-y-5">
+                <div className="absolute -top-14 -right-14 w-56 h-56 rounded-full bg-primary-container/25 blur-[95px] pointer-events-none" />
+                <div className="absolute -bottom-16 -left-16 w-52 h-52 rounded-full bg-secondary-container/20 blur-[85px] pointer-events-none" />
 
-                  {/* Immutable Principal vs Disbursed vs Outstanding */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                    <div className="p-3 bg-[#FBFBF9] border border-[#E5E3DC] rounded-lg">
-                      <p className="text-[#5A655E]">Sanctioned Principal</p>
-                      <p className="text-base font-semibold font-mono-num tabular-nums text-[#17211C] mt-1">
-                        {formatPaise(selectedLoan.sanctionedPrincipalPaise)}
-                      </p>
+                <div className="relative z-10 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="px-2.5 py-0.5 rounded-full bg-midnight-container border border-midnight-border text-primary-fixed-dim text-[11px] font-semibold">
+                        {selectedLoan.loanCode}
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full bg-midnight-container border border-midnight-border text-tertiary-soft text-[11px] font-semibold">
+                        {selectedLoan.status}
+                      </span>
+                      <span className="text-[11px] text-midnight-text-variant">
+                        {selectedLoan.interestMethod.replace(/_/g, ' ')}
+                      </span>
                     </div>
-                    <div className="p-3 bg-[#FBFBF9] border border-[#E5E3DC] rounded-lg">
-                      <p className="text-[#5A655E]">Net Disbursed Cash</p>
-                      <p className="text-base font-semibold font-mono-num tabular-nums text-[#17211C] mt-1">
-                        {formatPaise(selectedLoan.disbursedAmountPaise)}
-                      </p>
-                      <p className="text-[11px] text-[#5A655E]">
-                        Fee: {formatPaise(selectedLoan.processingFeePaise)}
-                      </p>
-                    </div>
-                    <div className="p-3 bg-[#FBFBF9] border border-[#E5E3DC] rounded-lg">
-                      <p className="text-[#5A655E]">Outstanding Principal</p>
-                      <p className="text-base font-semibold font-mono-num tabular-nums text-[#0F4C3A] mt-1">
-                        {formatPaise(selectedLoan.outstandingPrincipalPaise)}
-                      </p>
-                    </div>
-                    <div className="p-3 bg-[#FBFBF9] border border-[#E5E3DC] rounded-lg">
-                      <p className="text-[#5A655E]">Effective APR / Terms</p>
-                      <p className="text-base font-semibold font-mono-num tabular-nums text-[#17211C] mt-1">
-                        {selectedLoan.termsVersions[0]?.termsSnapshot.effectiveAprPct ??
-                          selectedLoan.annualInterestRatePct}
-                        %
-                      </p>
-                      <p className="text-[11px] text-[#5A655E]">
-                        v{selectedLoan.termsVersions[0]?.versionNumber || 1} ·{' '}
-                        {selectedLoan.sourceEvidence[0]?.verifiedStatus || 'SELF_DECLARED'}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Repayment Schedule Table */}
-                <div className="bg-white border border-[#E5E3DC] rounded-xl overflow-hidden">
-                  <div className="p-4 border-b border-[#E5E3DC]">
-                    <h3 className="text-sm font-semibold text-[#17211C]">
-                      Repayment Schedule &amp; Reconciliation Status
-                    </h3>
-                    <p className="text-xs text-[#5A655E]">
-                      Vendor self-entries appear as VENDOR_REPORTED until confirmed by lender or
-                      provider callback.
+                    <h2 className="font-display text-xl font-bold text-midnight-text-primary">
+                      {selectedLoan.lenderName}
+                    </h2>
+                    <p className="text-xs text-midnight-text-variant">
+                      {selectedLoan.loanPurpose} · {selectedLoan.tenureMonths} mo ·{' '}
+                      {selectedLoan.frequency}
                     </p>
                   </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead>
-                        <tr className="bg-[#FBFBF9] border-b border-[#E5E3DC] text-[#5A655E]">
-                          <th className="py-2.5 px-3 font-semibold">#</th>
-                          <th className="py-2.5 px-3 font-semibold">Due Date</th>
-                          <th className="py-2.5 px-3 font-semibold text-right">Principal</th>
-                          <th className="py-2.5 px-3 font-semibold text-right">Interest</th>
-                          <th className="py-2.5 px-3 font-semibold text-right">Total Due</th>
-                          <th className="py-2.5 px-3 font-semibold">Status</th>
-                          <th className="py-2.5 px-3 font-semibold text-right">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#E5E3DC]">
-                        {selectedLoan.schedule.map((s) => (
-                          <tr key={s.id}>
-                            <td className="py-2.5 px-3 font-mono-num">{s.installmentNumber}</td>
-                            <td className="py-2.5 px-3 font-mono-num whitespace-nowrap">
-                              {s.dueDate}
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-mono-num tabular-nums">
-                              {formatPaise(s.principalDuePaise)}
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-mono-num tabular-nums">
-                              {formatPaise(s.interestDuePaise)}
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-mono-num tabular-nums font-semibold">
-                              {formatPaise(s.totalDuePaise)}
-                            </td>
-                            <td className="py-2.5 px-3 whitespace-nowrap">
-                              <span
-                                className={`font-semibold ${
-                                  s.status === 'CONFIRMED'
-                                    ? 'text-[#0F4C3A]'
-                                    : s.status === 'NEEDS_REVIEW'
-                                      ? 'text-[#A63A1F]'
-                                      : s.status === 'VENDOR_REPORTED' || s.status === 'PARTIAL'
-                                        ? 'text-[#9A5B13]'
-                                        : 'text-[#5A655E]'
-                                }`}
-                              >
-                                {s.status.replace('_', ' ')}
-                              </span>
-                            </td>
-                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                              {s.status !== 'CONFIRMED' && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setPayTarget({ loan: selectedLoan, sched: s });
-                                    setPayAmountRupees(
-                                      String(
-                                        paiseToInputRupees(
-                                          Math.max(0, s.totalDuePaise - s.paidTotalPaise)
-                                        )
-                                      )
-                                    );
-                                    setPayRef(`UTR-${Date.now().toString().slice(-6)}`);
-                                  }}
-                                  className="text-xs font-semibold text-[#0F4C3A] hover:underline"
-                                >
-                                  Pay
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPayTarget({ loan: selectedLoan, sched: selectedNextOpenInstallment });
+                      setPayAmountRupees(
+                        selectedNextOpenInstallment
+                          ? String(
+                              paiseToInputRupees(
+                                Math.max(
+                                  0,
+                                  selectedNextOpenInstallment.totalDuePaise -
+                                    selectedNextOpenInstallment.paidTotalPaise
+                                )
+                              )
+                            )
+                          : ''
+                      );
+                      setPayRef(`UTR-${Date.now().toString().slice(-6)}`);
+                    }}
+                    className="min-h-[42px] px-5 py-2 rounded-full bg-primary-container hover:bg-primary-deep text-on-primary text-xs font-semibold inline-flex items-center gap-1.5 shadow-md transition-colors self-start whitespace-nowrap"
+                  >
+                    <span>Record Payment</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Principal Repayment Progress Bar */}
+                <div className="relative z-10 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-midnight-text-variant">Principal Repaid Progress</span>
+                    <span className="font-bold text-midnight-text-primary tabular-nums">
+                      {selectedLoanProgressPct}% repaid
+                    </span>
+                  </div>
+                  <div className="w-full h-2.5 rounded-full bg-midnight-container overflow-hidden border border-midnight-border">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-primary-container to-secondary-container transition-all duration-500"
+                      style={{ width: `${selectedLoanProgressPct}%` }}
+                    />
                   </div>
                 </div>
 
-                {/* Payment History & Allocations */}
-                <div className="bg-white border border-[#E5E3DC] rounded-xl p-5">
-                  <h3 className="text-sm font-semibold text-[#17211C] pb-3 border-b border-[#E5E3DC]">
-                    Recorded Payments &amp; Allocations ({selectedLoan.payments.length})
-                  </h3>
-                  <div className="divide-y divide-[#E5E3DC] mt-1">
-                    {selectedLoan.payments.map((p) => (
-                      <div key={p.id} className="py-3 space-y-1 text-xs">
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-[#17211C]">
-                            {p.paymentDate} · {p.paymentMode} · Ref {p.referenceNumber}
-                          </span>
-                          <span className="font-mono-num tabular-nums font-semibold text-[#17211C]">
-                            {formatPaise(p.amountPaise)}
-                          </span>
-                        </div>
-                        <p className="text-[#5A655E]">
-                          Status:{' '}
-                          <strong className="text-[#17211C]">{p.status.replace('_', ' ')}</strong>
-                          {p.reconciliationNote ? ` · ${p.reconciliationNote}` : ''}
-                        </p>
-                      </div>
-                    ))}
-                    {selectedLoan.payments.length === 0 && (
-                      <p className="py-4 text-xs text-[#5A655E]">No payments logged yet.</p>
-                    )}
+                {/* 4 Immutable Smart Disclosure Metrics */}
+                <div className="relative z-10 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="p-3 rounded-xl bg-midnight-container border border-midnight-border">
+                    <p className="text-[11px] text-midnight-text-variant">Sanctioned Principal</p>
+                    <p className="font-display text-base font-bold text-midnight-text-primary tabular-nums mt-1">
+                      {formatPaise(selectedLoan.sanctionedPrincipalPaise)}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-midnight-container border border-midnight-border">
+                    <p className="text-[11px] text-midnight-text-variant">Net Disbursed Cash</p>
+                    <p className="font-display text-base font-bold text-midnight-text-primary tabular-nums mt-1">
+                      {formatPaise(selectedLoan.disbursedAmountPaise)}
+                    </p>
+                    <p className="text-[10px] text-midnight-text-variant mt-0.5">
+                      Fee: {formatPaise(selectedLoan.processingFeePaise)}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-midnight-container border border-midnight-border">
+                    <p className="text-[11px] text-midnight-text-variant">Outstanding Principal</p>
+                    <p className="font-display text-base font-bold text-tertiary-soft tabular-nums mt-1">
+                      {formatPaise(selectedLoan.outstandingPrincipalPaise)}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-midnight-container border border-midnight-border">
+                    <p className="text-[11px] text-midnight-text-variant">Effective APR</p>
+                    <p className="font-display text-base font-bold text-primary-fixed-dim tabular-nums mt-1">
+                      {selectedLoan.termsVersions[0]?.termsSnapshot.effectiveAprPct ??
+                        selectedLoan.annualInterestRatePct}
+                      %
+                    </p>
+                    <p className="text-[10px] text-midnight-text-variant mt-0.5 truncate">
+                      v{selectedLoan.termsVersions[0]?.versionNumber || 1} ·{' '}
+                      {selectedLoan.sourceEvidence[0]?.verifiedStatus || 'SELF_DECLARED'}
+                    </p>
                   </div>
                 </div>
+              </div>
+
+              {/* Repayment Schedule Table */}
+              <div className="bg-surface-container-lowest border border-outline-border/80 rounded-2xl shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)] overflow-hidden">
+                <div className="p-5 border-b border-outline-border flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-sm font-bold text-on-surface">
+                      Repayment Schedule &amp; Reconciliation Status
+                    </h3>
+                    <p className="text-xs text-on-surface-variant mt-0.5">
+                      Vendor self-entries appear as VENDOR REPORTED until lender or provider
+                      confirmation.
+                    </p>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs min-w-[540px]">
+                    <thead>
+                      <tr className="bg-surface text-outline text-[11px] font-semibold uppercase tracking-wider border-b border-outline-border">
+                        <th className="py-2.5 px-3.5">#</th>
+                        <th className="py-2.5 px-3.5">Due Date</th>
+                        <th className="py-2.5 px-3.5 text-right">Principal</th>
+                        <th className="py-2.5 px-3.5 text-right">Interest</th>
+                        <th className="py-2.5 px-3.5 text-right">Total Due</th>
+                        <th className="py-2.5 px-3.5">Status</th>
+                        <th className="py-2.5 px-3.5 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-outline-border/70">
+                      {selectedLoan.schedule.map((s) => (
+                        <tr key={s.id} className="hover:bg-surface/70 transition-colors">
+                          <td className="py-3 px-3.5 font-semibold tabular-nums text-on-surface">
+                            {s.installmentNumber}
+                          </td>
+                          <td className="py-3 px-3.5 tabular-nums whitespace-nowrap text-on-surface-variant">
+                            {s.dueDate}
+                          </td>
+                          <td className="py-3 px-3.5 text-right tabular-nums text-on-surface">
+                            {formatPaise(s.principalDuePaise)}
+                          </td>
+                          <td className="py-3 px-3.5 text-right tabular-nums text-on-surface-variant">
+                            {formatPaise(s.interestDuePaise)}
+                          </td>
+                          <td className="py-3 px-3.5 text-right tabular-nums font-bold text-on-surface">
+                            {formatPaise(s.totalDuePaise)}
+                          </td>
+                          <td className="py-3 px-3.5 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                                s.status === 'CONFIRMED'
+                                  ? 'bg-status-confirmed-bg text-status-confirmed-text'
+                                  : s.status === 'NEEDS_REVIEW'
+                                    ? 'bg-status-shortfall-bg text-status-shortfall-text'
+                                    : s.status === 'VENDOR_REPORTED' || s.status === 'PARTIAL'
+                                      ? 'bg-status-reported-bg text-status-reported-text'
+                                      : 'bg-status-draft-bg text-status-draft-text'
+                              }`}
+                            >
+                              {s.status.replace(/_/g, ' ')}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3.5 text-right whitespace-nowrap">
+                            {s.status !== 'CONFIRMED' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPayTarget({ loan: selectedLoan, sched: s });
+                                  setPayAmountRupees(
+                                    String(
+                                      paiseToInputRupees(
+                                        Math.max(0, s.totalDuePaise - s.paidTotalPaise)
+                                      )
+                                    )
+                                  );
+                                  setPayRef(`UTR-${Date.now().toString().slice(-6)}`);
+                                }}
+                                className="px-3 py-1 rounded-full text-xs font-semibold text-status-confirmed-text bg-status-confirmed-bg hover:bg-primary-fixed transition-colors"
+                              >
+                                Pay
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Recorded Payments & Allocations */}
+              <div className="bg-surface-container-lowest border border-outline-border/80 rounded-2xl p-5 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)]">
+                <h3 className="font-display text-sm font-bold text-on-surface pb-3 border-b border-outline-border">
+                  Recorded Payments &amp; Allocations ({selectedLoan.payments.length})
+                </h3>
+                <div className="divide-y divide-outline-border mt-1">
+                  {selectedLoan.payments.map((p) => (
+                    <div key={p.id} className="py-3 space-y-1 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-on-surface">
+                          {p.paymentDate} · {p.paymentMode} · Ref {p.referenceNumber}
+                        </span>
+                        <span className="font-display font-bold tabular-nums text-on-surface">
+                          {formatPaise(p.amountPaise)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-on-surface-variant">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            p.status === 'CONFIRMED'
+                              ? 'bg-status-confirmed-bg text-status-confirmed-text'
+                              : p.status === 'NEEDS_REVIEW'
+                                ? 'bg-status-shortfall-bg text-status-shortfall-text'
+                                : 'bg-status-reported-bg text-status-reported-text'
+                          }`}
+                        >
+                          {p.status.replace(/_/g, ' ')}
+                        </span>
+                        {p.reconciliationNote && <span>{p.reconciliationNote}</span>}
+                      </div>
+                    </div>
+                  ))}
+                  {selectedLoan.payments.length === 0 && (
+                    <p className="py-4 text-xs text-outline">No payments logged yet.</p>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* RIGHT 5 COLS: Live Credit Application Tracker & Private Vault Documents */}
+        <div className="lg:col-span-5 space-y-5">
+          <div className="bg-surface-container-lowest border border-outline-border/80 rounded-2xl p-5 sm:p-6 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)] space-y-5">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-outline-border">
+              <div>
+                <h2 className="font-display text-base font-bold text-on-surface">
+                  Live Application Tracker
+                </h2>
+                <p className="text-xs text-on-surface-variant mt-0.5">
+                  Underwriting velocity &amp; encrypted supporting documents
+                </p>
+              </div>
+              <span className="px-2.5 py-1 rounded-full bg-secondary-fixed text-secondary text-[11px] font-bold whitespace-nowrap">
+                {applications.length} {applications.length === 1 ? 'Active' : 'Total'}
+              </span>
+            </div>
+
+            {applications.length === 0 ? (
+              <div className="p-5 bg-surface rounded-xl border border-outline-border/60 text-xs text-on-surface-variant space-y-3">
+                <p>
+                  No loan applications yet. Submit a working capital application with a partner
+                  institution to track underwriting stages here.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowNewApp(true)}
+                  className="min-h-[40px] px-4 py-2 rounded-full bg-primary-container hover:bg-primary-deep text-on-primary text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Start Application</span>
+                </button>
+              </div>
+            ) : (
+              <>
+                {applications.length > 1 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {applications.map((a) => (
+                      <button
+                        key={a.id}
+                        type="button"
+                        onClick={() => setSelectedAppId(a.id)}
+                        className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors ${
+                          selectedApp?.id === a.id
+                            ? 'bg-primary-container text-on-primary'
+                            : 'bg-surface text-on-surface-variant hover:bg-surface-container-high'
+                        }`}
+                      >
+                        {a.applicationCode}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {selectedApp && (
+                  <div className="space-y-4">
+                    <div className="p-4 rounded-xl bg-surface border border-outline-border space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="text-[11px] font-semibold text-outline uppercase tracking-wider">
+                            {selectedApp.applicationCode} · {selectedApp.institutionName}
+                          </p>
+                          <h3 className="font-display text-lg font-extrabold text-on-surface tabular-nums mt-0.5">
+                            {formatPaise(selectedApp.requestedAmountPaise)}
+                          </h3>
+                          <p className="text-xs text-on-surface-variant">
+                            {selectedApp.purpose} · {selectedApp.tenureMonths} months
+                          </p>
+                        </div>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold whitespace-nowrap ${
+                            selectedApp.status === 'DISBURSED' || selectedApp.status === 'APPROVED'
+                              ? 'bg-status-confirmed-bg text-status-confirmed-text'
+                              : selectedApp.status === 'REJECTED'
+                                ? 'bg-status-shortfall-bg text-status-shortfall-text'
+                                : 'bg-status-reported-bg text-status-reported-text'
+                          }`}
+                        >
+                          {selectedApp.status === 'DISBURSED' ||
+                          selectedApp.status === 'APPROVED' ? (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          ) : selectedApp.status === 'REJECTED' ? (
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                          ) : (
+                            <Clock className="w-3.5 h-3.5" />
+                          )}
+                          <span>{selectedApp.status.replace(/_/g, ' ')}</span>
+                        </span>
+                      </div>
+
+                      {/* 6-Stage Underwriting Pipeline Stepper */}
+                      {selectedApp.status !== 'REJECTED' && (
+                        <div className="pt-2">
+                          <div className="grid grid-cols-6 gap-1">
+                            {APP_STAGES.map((stage, i) => {
+                              const currentIdx = getStageIndex(selectedApp.status);
+                              const done = i <= currentIdx;
+                              return (
+                                <div key={stage} className="space-y-1.5">
+                                  <div
+                                    className={`h-1.5 rounded-full transition-colors ${
+                                      done ? 'bg-primary-container' : 'bg-outline-border'
+                                    }`}
+                                  />
+                                  <p
+                                    className={`text-[9px] font-semibold uppercase tracking-tight ${
+                                      done ? 'text-primary' : 'text-outline'
+                                    }`}
+                                  >
+                                    {stage === 'SUBMITTED'
+                                      ? 'Sent'
+                                      : stage === 'UNDER_REVIEW'
+                                        ? 'Review'
+                                        : stage === 'APPROVED'
+                                          ? 'Approve'
+                                          : stage === 'SANCTIONED'
+                                            ? 'Sanction'
+                                            : stage === 'DISBURSED'
+                                              ? 'Disburse'
+                                              : 'Draft'}
+                                  </p>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {selectedApp.decisionReason && (
+                        <p className="text-xs text-on-surface-variant bg-surface-container-lowest border border-outline-border rounded-lg p-3">
+                          <strong className="text-on-surface">Lender Note:</strong>{' '}
+                          {selectedApp.decisionReason}
+                          {selectedApp.denialReasonCode ? ` (${selectedApp.denialReasonCode})` : ''}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Private Vault Supporting Documents */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-on-surface flex items-center gap-1.5">
+                          <ShieldCheck className="w-4 h-4 text-primary-container" />
+                          <span>Private Vault Documents</span>
+                        </p>
+                        <label className="min-h-[34px] px-3 py-1.5 text-xs font-semibold text-status-confirmed-text bg-status-confirmed-bg hover:bg-primary-fixed rounded-full cursor-pointer inline-flex items-center gap-1.5 transition-colors">
+                          <FileUp className="w-3.5 h-3.5" />
+                          <span>Upload Doc</span>
+                          <input
+                            type="file"
+                            className="sr-only"
+                            accept=".pdf,.png,.jpg,.jpeg,.txt,.csv"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0] || null;
+                              void handleUploadPrivateDoc(selectedApp.id, file);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      </div>
+
+                      <div className="divide-y divide-outline-border border border-outline-border rounded-xl overflow-hidden bg-surface-container-lowest">
+                        {selectedApp.documents.map((doc) => (
+                          <div
+                            key={doc.id}
+                            className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <FileText className="w-4 h-4 text-primary-container shrink-0" />
+                              <div className="min-w-0">
+                                <p className="font-semibold text-on-surface truncate">
+                                  {doc.fileName}
+                                </p>
+                                <p className="text-[11px] text-outline">
+                                  {doc.documentType} · {doc.reviewStatus} ·{' '}
+                                  {Math.max(1, Math.round(doc.sizeBytes / 1024))} KB
+                                </p>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadPrivateDoc(doc.id)}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-primary-container hover:underline shrink-0"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Signed</span>
+                            </button>
+                          </div>
+                        ))}
+                        {selectedApp.documents.length === 0 && (
+                          <p className="p-3.5 text-xs text-outline">No documents attached yet.</p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </div>
         </div>
-      )}
-
-      {/* APPLICATIONS TRACKER */}
-      {subTab === 'APPLICATIONS' && (
-        <div className="space-y-4">
-          {applications.length === 0 ? (
-            <div className="bg-white border border-[#E5E3DC] rounded-xl p-6 text-xs text-[#5A655E]">
-              No loan applications yet. Click &ldquo;New Loan Application&rdquo; to apply with an
-              onboarded partner institution.
-            </div>
-          ) : (
-            applications.map((app) => (
-              <div
-                key={app.id}
-                className="bg-white border border-[#E5E3DC] rounded-xl p-5 space-y-4"
-              >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#E5E3DC]">
-                  <div>
-                    <p className="text-xs text-[#5A655E]">
-                      {app.applicationCode} · {app.institutionName} · {app.tenureMonths} months
-                    </p>
-                    <h3 className="text-base font-semibold text-[#17211C] mt-0.5">
-                      {formatPaise(app.requestedAmountPaise)} — {app.purpose}
-                    </h3>
-                  </div>
-                  <div className="flex items-center gap-2 text-xs font-semibold">
-                    {app.status === 'DISBURSED' || app.status === 'APPROVED' ? (
-                      <CheckCircle2 className="w-4 h-4 text-[#0F4C3A]" />
-                    ) : app.status === 'REJECTED' ? (
-                      <AlertTriangle className="w-4 h-4 text-[#A63A1F]" />
-                    ) : (
-                      <Clock className="w-4 h-4 text-[#D9822B]" />
-                    )}
-                    <span>{app.status.replace('_', ' ')}</span>
-                  </div>
-                </div>
-
-                {app.decisionReason && (
-                  <p className="text-xs text-[#4A5550] bg-[#FBFBF9] border border-[#E5E3DC] rounded-lg p-3">
-                    Lender Note: {app.decisionReason}
-                    {app.denialReasonCode ? ` (${app.denialReasonCode})` : ''}
-                  </p>
-                )}
-
-                {/* Private Vault Documents */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-semibold text-[#17211C] flex items-center gap-1.5">
-                      <ShieldCheck className="w-4 h-4 text-[#0F4C3A]" />
-                      <span>Private Vault Supporting Documents</span>
-                    </p>
-                    <label className="min-h-[36px] px-3 py-1.5 text-xs font-semibold text-[#0F4C3A] bg-[#F0F7F4] hover:bg-[#E1F0E9] rounded-md cursor-pointer inline-flex items-center gap-1.5">
-                      <FileUp className="w-3.5 h-3.5" />
-                      <span>Upload Document</span>
-                      <input
-                        type="file"
-                        className="sr-only"
-                        accept=".pdf,.png,.jpg,.jpeg,.txt,.csv"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0] || null;
-                          void handleUploadPrivateDoc(app.id, file);
-                          e.target.value = '';
-                        }}
-                      />
-                    </label>
-                  </div>
-
-                  <div className="divide-y divide-[#E5E3DC] border border-[#E5E3DC] rounded-lg">
-                    {app.documents.map((doc) => (
-                      <div
-                        key={doc.id}
-                        className="px-3.5 py-2.5 flex items-center justify-between text-xs"
-                      >
-                        <div>
-                          <p className="font-medium text-[#17211C]">{doc.fileName}</p>
-                          <p className="text-[11px] text-[#5A655E]">
-                            {doc.documentType} · {doc.reviewStatus} ·{' '}
-                            {Math.max(1, Math.round(doc.sizeBytes / 1024))} KB
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleDownloadPrivateDoc(doc.id)}
-                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F4C3A] hover:underline"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Signed Download</span>
-                        </button>
-                      </div>
-                    ))}
-                    {app.documents.length === 0 && (
-                      <p className="p-3 text-xs text-[#5A655E]">No documents attached yet.</p>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      )}
+      </div>
 
       {/* ADD EXISTING LOAN MODAL */}
       {showAddLoan && (
-        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
-          <div className="bg-white border border-[#E5E3DC] rounded-xl max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-semibold text-[#17211C]">Add Existing Loan</h3>
-              <button type="button" onClick={() => setShowAddLoan(false)} className="p-1">
+        <div className="fixed inset-0 z-50 bg-midnight-surface/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface-container-lowest border border-outline-border rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between pb-3 border-b border-outline-border">
+              <h3 className="font-display text-lg font-bold text-on-surface">Add Existing Loan</h3>
+              <button
+                type="button"
+                onClick={() => setShowAddLoan(false)}
+                className="p-1.5 rounded-full text-outline hover:bg-surface"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleAddExistingLoan} className="space-y-3">
               <div>
-                <label className="block text-xs font-medium text-[#4A5550] mb-1">
+                <label className="block text-xs font-semibold text-on-surface-variant mb-1">
                   Lender / SHG / Bank Name
                 </label>
                 <input
@@ -778,22 +1048,24 @@ export const VendorLoansV2: React.FC = () => {
                   value={lenderName}
                   onChange={(e) => setLenderName(e.target.value)}
                   placeholder="e.g., Jan Dhan Cooperative"
-                  className="w-full min-h-[44px] px-3 py-2 text-sm border border-[#E5E3DC] rounded-lg"
+                  className="w-full min-h-[44px] px-3 py-2 text-sm bg-surface-container-lowest border border-outline-border rounded-xl focus:outline-none focus:border-primary-container"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#4A5550] mb-1">Purpose</label>
+                <label className="block text-xs font-semibold text-on-surface-variant mb-1">
+                  Purpose
+                </label>
                 <input
                   type="text"
                   required
                   value={loanPurpose}
                   onChange={(e) => setLoanPurpose(e.target.value)}
-                  className="w-full min-h-[44px] px-3 py-2 text-sm border border-[#E5E3DC] rounded-lg"
+                  className="w-full min-h-[44px] px-3 py-2 text-sm bg-surface-container-lowest border border-outline-border rounded-xl focus:outline-none focus:border-primary-container"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-[#4A5550] mb-1">
+                  <label className="block text-xs font-semibold text-on-surface-variant mb-1">
                     Sanctioned Principal (₹)
                   </label>
                   <input
@@ -802,11 +1074,11 @@ export const VendorLoansV2: React.FC = () => {
                     required
                     value={principalRupees}
                     onChange={(e) => setPrincipalRupees(e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 text-sm font-mono-num border border-[#E5E3DC] rounded-lg"
+                    className="w-full min-h-[44px] px-3 py-2 text-sm tabular-nums bg-surface-container-lowest border border-outline-border rounded-xl"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-[#4A5550] mb-1">
+                  <label className="block text-xs font-semibold text-on-surface-variant mb-1">
                     Interest Rate (% p.a.)
                   </label>
                   <input
@@ -817,13 +1089,13 @@ export const VendorLoansV2: React.FC = () => {
                     required
                     value={interestPct}
                     onChange={(e) => setInterestPct(e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 text-sm font-mono-num border border-[#E5E3DC] rounded-lg"
+                    className="w-full min-h-[44px] px-3 py-2 text-sm tabular-nums bg-surface-container-lowest border border-outline-border rounded-xl"
                   />
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-[#4A5550] mb-1">
+                  <label className="block text-xs font-semibold text-on-surface-variant mb-1">
                     Tenure (Mo)
                   </label>
                   <input
@@ -833,11 +1105,11 @@ export const VendorLoansV2: React.FC = () => {
                     required
                     value={tenureMonths}
                     onChange={(e) => setTenureMonths(e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 text-sm font-mono-num border border-[#E5E3DC] rounded-lg"
+                    className="w-full min-h-[44px] px-3 py-2 text-sm tabular-nums bg-surface-container-lowest border border-outline-border rounded-xl"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-[#4A5550] mb-1">
+                  <label className="block text-xs font-semibold text-on-surface-variant mb-1">
                     Upfront Fee %
                   </label>
                   <input
@@ -847,23 +1119,25 @@ export const VendorLoansV2: React.FC = () => {
                     step="0.5"
                     value={feePct}
                     onChange={(e) => setFeePct(e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 text-sm font-mono-num border border-[#E5E3DC] rounded-lg"
+                    className="w-full min-h-[44px] px-3 py-2 text-sm tabular-nums bg-surface-container-lowest border border-outline-border rounded-xl"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-[#4A5550] mb-1">Disbursed</label>
+                  <label className="block text-xs font-semibold text-on-surface-variant mb-1">
+                    Disbursed
+                  </label>
                   <input
                     type="date"
                     required
                     value={disbursedDate}
                     onChange={(e) => setDisbursedDate(e.target.value)}
-                    className="w-full min-h-[44px] px-2 py-2 text-xs font-mono-num border border-[#E5E3DC] rounded-lg"
+                    className="w-full min-h-[44px] px-2 py-2 text-xs tabular-nums bg-surface-container-lowest border border-outline-border rounded-xl"
                   />
                 </div>
               </div>
               <button
                 type="submit"
-                className="w-full min-h-[44px] py-2.5 text-sm font-semibold text-white bg-[#0F4C3A] hover:bg-[#135D43] rounded-lg"
+                className="w-full min-h-[44px] py-2.5 text-sm font-semibold text-on-primary bg-primary-container hover:bg-primary-deep rounded-full transition-colors"
               >
                 Save Loan &amp; Generate Schedule
               </button>
@@ -874,28 +1148,32 @@ export const VendorLoansV2: React.FC = () => {
 
       {/* RECORD PAYMENT MODAL */}
       {payTarget && (
-        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
-          <div className="bg-white border border-[#E5E3DC] rounded-xl max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between">
+        <div className="fixed inset-0 z-50 bg-midnight-surface/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface-container-lowest border border-outline-border rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between pb-3 border-b border-outline-border">
               <div>
-                <h3 className="text-lg font-semibold text-[#17211C]">Record Repayment</h3>
-                <p className="text-xs text-[#5A655E]">
+                <h3 className="font-display text-lg font-bold text-on-surface">Record Repayment</h3>
+                <p className="text-xs text-outline">
                   {payTarget.loan.loanCode}
                   {payTarget.sched ? ` · Installment #${payTarget.sched.installmentNumber}` : ''}
                 </p>
               </div>
-              <button type="button" onClick={() => setPayTarget(null)} className="p-1">
+              <button
+                type="button"
+                onClick={() => setPayTarget(null)}
+                className="p-1.5 rounded-full text-outline hover:bg-surface"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-xs text-[#9A5B13] bg-[#FDF8EE] border border-[#EED8B5] rounded-lg p-3">
-              Your entry is saved as <strong>VENDOR_REPORTED</strong>. Outstanding principal reduces
+            <p className="text-xs text-status-reported-text bg-status-reported-bg border border-tertiary-soft/40 rounded-xl p-3">
+              Your entry is saved as <strong>VENDOR REPORTED</strong>. Outstanding principal reduces
               only after lender or payment-provider confirmation.
             </p>
             <form onSubmit={handleReportPayment} className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-[#4A5550] mb-1">
+                  <label className="block text-xs font-semibold text-on-surface-variant mb-1">
                     Amount Paid (₹)
                   </label>
                   <input
@@ -905,29 +1183,33 @@ export const VendorLoansV2: React.FC = () => {
                     required
                     value={payAmountRupees}
                     onChange={(e) => setPayAmountRupees(e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 text-sm font-mono-num border border-[#E5E3DC] rounded-lg"
+                    className="w-full min-h-[44px] px-3 py-2 text-sm tabular-nums bg-surface-container-lowest border border-outline-border rounded-xl"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-[#4A5550] mb-1">Date</label>
+                  <label className="block text-xs font-semibold text-on-surface-variant mb-1">
+                    Date
+                  </label>
                   <input
                     type="date"
                     required
                     value={payDate}
                     onChange={(e) => setPayDate(e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 text-sm font-mono-num border border-[#E5E3DC] rounded-lg"
+                    className="w-full min-h-[44px] px-3 py-2 text-sm tabular-nums bg-surface-container-lowest border border-outline-border rounded-xl"
                   />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-[#4A5550] mb-1">Mode</label>
+                  <label className="block text-xs font-semibold text-on-surface-variant mb-1">
+                    Mode
+                  </label>
                   <select
                     value={payMode}
                     onChange={(e) =>
                       setPayMode(e.target.value as 'UPI' | 'CASH' | 'BANK_TRANSFER')
                     }
-                    className="w-full min-h-[44px] px-3 py-2 text-sm border border-[#E5E3DC] rounded-lg bg-white"
+                    className="w-full min-h-[44px] px-3 py-2 text-sm border border-outline-border rounded-xl bg-surface-container-lowest"
                   >
                     <option value="UPI">UPI</option>
                     <option value="CASH">Cash</option>
@@ -935,7 +1217,7 @@ export const VendorLoansV2: React.FC = () => {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-[#4A5550] mb-1">
+                  <label className="block text-xs font-semibold text-on-surface-variant mb-1">
                     UTR / Receipt Ref
                   </label>
                   <input
@@ -943,13 +1225,13 @@ export const VendorLoansV2: React.FC = () => {
                     required
                     value={payRef}
                     onChange={(e) => setPayRef(e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 text-sm font-mono-num border border-[#E5E3DC] rounded-lg"
+                    className="w-full min-h-[44px] px-3 py-2 text-sm tabular-nums bg-surface-container-lowest border border-outline-border rounded-xl"
                   />
                 </div>
               </div>
               <button
                 type="submit"
-                className="w-full min-h-[44px] py-2.5 text-sm font-semibold text-white bg-[#0F4C3A] hover:bg-[#135D43] rounded-lg"
+                className="w-full min-h-[44px] py-2.5 text-sm font-semibold text-on-primary bg-primary-container hover:bg-primary-deep rounded-full transition-colors"
               >
                 Submit Payment Report
               </button>
@@ -960,17 +1242,23 @@ export const VendorLoansV2: React.FC = () => {
 
       {/* NEW LOAN APPLICATION MODAL */}
       {showNewApp && (
-        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
-          <div className="bg-white border border-[#E5E3DC] rounded-xl max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-semibold text-[#17211C]">New Loan Application</h3>
-              <button type="button" onClick={() => setShowNewApp(false)} className="p-1">
+        <div className="fixed inset-0 z-50 bg-midnight-surface/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface-container-lowest border border-outline-border rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between pb-3 border-b border-outline-border">
+              <h3 className="font-display text-lg font-bold text-on-surface">
+                New Loan Application
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowNewApp(false)}
+                className="p-1.5 rounded-full text-outline hover:bg-surface"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleCreateApp} className="space-y-3">
               <div>
-                <label className="block text-xs font-medium text-[#4A5550] mb-1">
+                <label className="block text-xs font-semibold text-on-surface-variant mb-1">
                   Partner Institution
                 </label>
                 <select
@@ -980,7 +1268,7 @@ export const VendorLoansV2: React.FC = () => {
                     const found = institutions.find((i) => i.id === e.target.value);
                     setAppProductId(found?.products[0]?.id || '');
                   }}
-                  className="w-full min-h-[44px] px-3 py-2 text-sm border border-[#E5E3DC] rounded-lg bg-white"
+                  className="w-full min-h-[44px] px-3 py-2 text-sm border border-outline-border rounded-xl bg-surface-container-lowest"
                 >
                   {institutions.map((i) => (
                     <option key={i.id} value={i.id}>
@@ -991,13 +1279,13 @@ export const VendorLoansV2: React.FC = () => {
               </div>
               {activeInstitution && activeInstitution.products.length > 0 && (
                 <div>
-                  <label className="block text-xs font-medium text-[#4A5550] mb-1">
+                  <label className="block text-xs font-semibold text-on-surface-variant mb-1">
                     Loan Product
                   </label>
                   <select
                     value={appProductId}
                     onChange={(e) => setAppProductId(e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 text-sm border border-[#E5E3DC] rounded-lg bg-white"
+                    className="w-full min-h-[44px] px-3 py-2 text-sm border border-outline-border rounded-xl bg-surface-container-lowest"
                   >
                     {activeInstitution.products.map((p) => (
                       <option key={p.id} value={p.id}>
@@ -1009,7 +1297,7 @@ export const VendorLoansV2: React.FC = () => {
               )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-[#4A5550] mb-1">
+                  <label className="block text-xs font-semibold text-on-surface-variant mb-1">
                     Amount Requested (₹)
                   </label>
                   <input
@@ -1018,11 +1306,11 @@ export const VendorLoansV2: React.FC = () => {
                     required
                     value={appAmountRupees}
                     onChange={(e) => setAppAmountRupees(e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 text-sm font-mono-num border border-[#E5E3DC] rounded-lg"
+                    className="w-full min-h-[44px] px-3 py-2 text-sm tabular-nums bg-surface-container-lowest border border-outline-border rounded-xl"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-[#4A5550] mb-1">
+                  <label className="block text-xs font-semibold text-on-surface-variant mb-1">
                     Tenure (Months)
                   </label>
                   <input
@@ -1032,12 +1320,12 @@ export const VendorLoansV2: React.FC = () => {
                     required
                     value={appTenure}
                     onChange={(e) => setAppTenure(e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 text-sm font-mono-num border border-[#E5E3DC] rounded-lg"
+                    className="w-full min-h-[44px] px-3 py-2 text-sm tabular-nums bg-surface-container-lowest border border-outline-border rounded-xl"
                   />
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#4A5550] mb-1">
+                <label className="block text-xs font-semibold text-on-surface-variant mb-1">
                   Business Purpose
                 </label>
                 <input
@@ -1045,12 +1333,12 @@ export const VendorLoansV2: React.FC = () => {
                   required
                   value={appPurpose}
                   onChange={(e) => setAppPurpose(e.target.value)}
-                  className="w-full min-h-[44px] px-3 py-2 text-sm border border-[#E5E3DC] rounded-lg"
+                  className="w-full min-h-[44px] px-3 py-2 text-sm bg-surface-container-lowest border border-outline-border rounded-xl"
                 />
               </div>
               <button
                 type="submit"
-                className="w-full min-h-[44px] py-2.5 text-sm font-semibold text-white bg-[#0F4C3A] hover:bg-[#135D43] rounded-lg"
+                className="w-full min-h-[44px] py-2.5 text-sm font-semibold text-on-primary bg-primary-container hover:bg-primary-deep rounded-full transition-colors"
               >
                 Submit Loan Application
               </button>

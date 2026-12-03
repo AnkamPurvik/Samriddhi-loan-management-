@@ -41,26 +41,36 @@ import {
   verifySignedDownloadParams,
 } from '../services/privateVault.ts';
 import { processOutboxBatchOnce } from '../worker/outboxWorker.ts';
+import { serverResponseCache } from '../services/responseCache.ts';
 
 export const loansAndPaymentsRouter = Router();
 
 // 1. GET /api/v1/institutions/public (Active institutions & loan products for Vendor application & consent pickers)
 loansAndPaymentsRouter.get('/institutions/public', requireAuth, async (_req, res) => {
   try {
-    const instRows = await db
-      .select()
-      .from(institutions)
-      .where(eq(institutions.status, 'ACTIVE'));
-    const productRows = await db
-      .select()
-      .from(loanProducts)
-      .where(eq(loanProducts.isActive, true));
+    const cacheKey = 'institutions:public';
+    const cached = serverResponseCache.get<{ institutions: unknown[] }>(cacheKey);
+    if (cached) {
+      res.setHeader('Cache-Control', 'private, max-age=30, stale-while-revalidate=60');
+      res.setHeader('X-Cache', 'HIT');
+      return res.json(cached);
+    }
 
-    const result = instRows.map((inst) => ({
-      ...inst,
-      products: productRows.filter((p) => p.institutionId === inst.id),
-    }));
-    return res.json({ institutions: result });
+    const [instRows, productRows] = await Promise.all([
+      db.select().from(institutions).where(eq(institutions.status, 'ACTIVE')),
+      db.select().from(loanProducts).where(eq(loanProducts.isActive, true)),
+    ]);
+
+    const payload = {
+      institutions: instRows.map((inst) => ({
+        ...inst,
+        products: productRows.filter((p) => p.institutionId === inst.id),
+      })),
+    };
+    serverResponseCache.set(cacheKey, payload, 60_000, ['institutions:public']);
+    res.setHeader('Cache-Control', 'private, max-age=30, stale-while-revalidate=60');
+    res.setHeader('X-Cache', 'MISS');
+    return res.json(payload);
   } catch (err) {
     console.error('GET /institutions/public error:', err);
     return res.status(500).json({ error: 'Failed to load institutions.' });
@@ -402,6 +412,7 @@ loansAndPaymentsRouter.post('/loan-applications', requireAuth, async (req: Authe
       return app;
     });
 
+    serverResponseCache.invalidateTag(`inst:${input.institutionId}`);
     return res.status(201).json({ application: created });
   } catch (err) {
     console.error('POST /loan-applications error:', err);
@@ -465,6 +476,7 @@ loansAndPaymentsRouter.post(
         })
         .returning();
 
+      serverResponseCache.invalidateTag(`inst:${app.institutionId}`);
       return res.status(201).json({ document: docRow });
     } catch (err) {
       console.error('POST /documents error:', err);
@@ -644,6 +656,12 @@ loansAndPaymentsRouter.post('/payments', requireAuth, async (req: AuthedRequest,
 
       return pmt;
     });
+
+    if (loan.institutionId) {
+      serverResponseCache.invalidateTag(`inst:${loan.institutionId}`);
+    } else {
+      serverResponseCache.invalidateTag('lender:all');
+    }
 
     return res.status(201).json({
       payment: createdPayment,
@@ -857,6 +875,11 @@ loansAndPaymentsRouter.post(
         return updatedPayment;
       });
 
+      if (loan.institutionId) {
+        serverResponseCache.invalidateTag(`inst:${loan.institutionId}`);
+      } else {
+        serverResponseCache.invalidateTag('lender:all');
+      }
       setImmediate(() => void processOutboxBatchOnce());
       return res.json({ outcome: match.outcome, reason: match.reason, payment: updated, match });
     } catch (err) {

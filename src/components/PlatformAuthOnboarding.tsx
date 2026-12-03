@@ -1,33 +1,65 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
-  Building2,
+  Calendar,
+  CalendarClock,
+  Check,
   CheckCircle2,
+  EyeOff,
+  FileText,
+  Info,
   KeyRound,
   Landmark,
+  Lock,
+  MessageSquare,
+  Phone,
+  Pill,
+  PlusCircle,
+  ReceiptText,
+  Scale,
   Shield,
+  ShieldCheck,
+  Shirt,
+  ShoppingBasket,
+  Sliders,
   Smartphone,
+  Sparkles,
   Store,
+  User,
   UserCheck,
+  UtensilsCrossed,
   Wallet,
+  Wrench,
+  MoreHorizontal,
+  PiggyBank,
 } from 'lucide-react';
 import { usePlatform, type SessionPayload } from '../context/PlatformContext';
 import { apiRequest } from '../lib/apiClient';
+import { ensureDevanagariFontLoaded } from '../utils/loadHindiFont';
 
 interface PlatformAuthOnboardingProps {
   initialMode: 'login' | 'signup' | 'onboarding';
 }
 
-const WEEK_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-const BUSINESS_TYPES = [
-  'Tailor & Apparel',
-  'Kirana & Provision',
-  'Street Food & Tea',
-  'Handloom Artisan',
-  'Hardware & Repair',
-  'Beauty & Wellness',
-];
+const WEEK_DAYS = [
+  { id: 'Mon', short: 'M' },
+  { id: 'Tue', short: 'T' },
+  { id: 'Wed', short: 'W' },
+  { id: 'Thu', short: 'T' },
+  { id: 'Fri', short: 'F' },
+  { id: 'Sat', short: 'S' },
+  { id: 'Sun', short: 'S' },
+] as const;
+
+const BUSINESS_CATEGORIES = [
+  { label: 'Kirana / Grocery', icon: ShoppingBasket },
+  { label: 'Dairy & Sweets', icon: UtensilsCrossed },
+  { label: 'Hardware & Electrical', icon: Wrench },
+  { label: 'Pharmacy', icon: Pill },
+  { label: 'Garments', icon: Shirt },
+  { label: 'Other', icon: MoreHorizontal },
+] as const;
 
 export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ initialMode }) => {
   const {
@@ -46,11 +78,19 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
   const [selectedRole, setSelectedRole] = useState<'VENDOR' | 'LENDER_OFFICER' | 'PLATFORM_ADMIN'>(
     'VENDOR'
   );
+  const [lang, setLang] = useState<'en' | 'hi'>(() =>
+    typeof document !== 'undefined' && document.documentElement.dataset.lang === 'hi' ? 'hi' : 'en'
+  );
 
-  // Wizard Step State (1=Welcome Mobile, 2=OTP, 3=Profile, 4=Business, 5=Opening Cash, 6=Existing Loan?, 7=Household Tracking?)
+  // 5-Step Cobalt Ledger Wizard:
+  // 1 = Mobile + Inline 6-Digit OTP Verification
+  // 2 = Profile & Accessibility
+  // 3 = Business & Operating Days (with AI Rhythm Projection)
+  // 4 = Opening Liquid Cash & Start Date
+  // 5 = Loans & Household Privacy Firewall
   const [step, setStep] = useState<number>(() => {
     if (initialMode === 'onboarding' && user) {
-      return businesses.length > 0 ? 5 : 3;
+      return businesses.length > 0 ? 4 : 2;
     }
     return 1;
   });
@@ -58,23 +98,28 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Step 1 & 2: Mobile + OTP
-  const [mobile, setMobile] = useState('+91 98765 43210');
+  // Step 1: Mobile + OTP
+  const [mobile, setMobile] = useState('98765 43210');
+  const [otpRequested, setOtpRequested] = useState(false);
   const [simulatedOtp, setSimulatedOtp] = useState<string | null>(null);
-  const [otpInput, setOtpInput] = useState('');
+  const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
+  const [countdown, setCountdown] = useState(24);
+  const otpInputRefs = useRef<Array<HTMLInputElement | null>>([]);
 
-  // Step 3: Profile
-  const [fullName, setFullName] = useState(user?.fullName && user.fullName !== 'New Vendor' ? user.fullName : '');
+  // Step 2: Profile
+  const [fullName, setFullName] = useState(
+    user?.fullName && user.fullName !== 'New Vendor' ? user.fullName : ''
+  );
   const [language, setLanguage] = useState<'en' | 'hi' | 'mr' | 'ta' | 'te'>('en');
   const [largeText, setLargeText] = useState(false);
   const [highContrast, setHighContrast] = useState(false);
 
-  // Step 4: Business
+  // Step 3: Business & Operating Days
   const [createdBusinessId, setCreatedBusinessId] = useState<string | null>(
     businesses[0]?.id || null
   );
-  const [businessName, setBusinessName] = useState('');
-  const [businessType, setBusinessType] = useState(BUSINESS_TYPES[0]);
+  const [businessName, setBusinessName] = useState('Sharma Kirana & General Store');
+  const [businessType, setBusinessType] = useState<string>(BUSINESS_CATEGORIES[0].label);
   const [location, setLocation] = useState('Jaipur, Rajasthan');
   const [operatingDays, setOperatingDays] = useState<string[]>([
     'Mon',
@@ -85,23 +130,85 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
     'Sat',
   ]);
 
-  // Step 5: Opening Cash
-  const [openingCashRupees, setOpeningCashRupees] = useState('2500');
-  const [openingBankRupees, setOpeningBankRupees] = useState('1500');
+  // Step 4: Opening Cash
+  const [openingCashRupees, setOpeningCashRupees] = useState('12000');
+  const [openingBankRupees, setOpeningBankRupees] = useState('8500');
   const [openingDate, setOpeningDate] = useState(() => new Date().toISOString().slice(0, 10));
 
-  // Step 6: Optional Existing Loan
-  const [wantsExistingLoan, setWantsExistingLoan] = useState<boolean>(false);
-  const [loanLender, setLoanLender] = useState('Local Cooperative Bank');
-  const [loanPrincipal, setLoanPrincipal] = useState('15000');
+  // Step 5: Loans & Household Privacy
+  const [wantsExistingLoan, setWantsExistingLoan] = useState<boolean>(true);
+  const [loanLender, setLoanLender] = useState('HDFC Vyapar Loan');
+  const [loanPrincipal, setLoanPrincipal] = useState('150000');
   const [loanRate, setLoanRate] = useState('18');
   const [loanTenure, setLoanTenure] = useState('6');
+  const [householdOptIn, setHouseholdOptIn] = useState<boolean>(true);
 
-  // Step 7: Optional Household Tracking
-  const [householdOptIn, setHouseholdOptIn] = useState(false);
+  useEffect(() => {
+    setMode(initialMode === 'onboarding' || initialMode === 'signup' ? 'wizard' : 'auth');
+    if (initialMode === 'onboarding' && user) {
+      setStep(businesses.length > 0 ? 4 : 2);
+    } else if (initialMode === 'signup') {
+      setStep(1);
+    }
+    setErrorMsg(null);
+  }, [initialMode, user, businesses.length]);
 
-  const handleRegisterMobile = async (e: React.FormEvent) => {
-    e.preventDefault();
+  useEffect(() => {
+    if (!otpRequested || countdown <= 0) return;
+    const t = setInterval(() => {
+      setCountdown((c) => (c > 0 ? c - 1 : 0));
+    }, 1000);
+    return () => clearInterval(t);
+  }, [otpRequested, countdown]);
+
+  const toggleHeaderLanguage = () => {
+    const next = lang === 'en' ? 'hi' : 'en';
+    setLang(next);
+    setLanguage(next);
+    if (next === 'hi') {
+      ensureDevanagariFontLoaded();
+    }
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.lang = next;
+    }
+  };
+
+  const otpValue = otpDigits.join('');
+
+  const handleOtpDigitChange = (idx: number, raw: string) => {
+    const clean = raw.replace(/\D/g, '');
+    if (clean.length > 1) {
+      const chars = clean.slice(0, 6).split('');
+      const next = [...otpDigits];
+      chars.forEach((ch, offset) => {
+        if (idx + offset < 6) next[idx + offset] = ch;
+      });
+      setOtpDigits(next);
+      const focusIdx = Math.min(5, idx + chars.length);
+      otpInputRefs.current[focusIdx]?.focus();
+      return;
+    }
+    const next = [...otpDigits];
+    next[idx] = clean;
+    setOtpDigits(next);
+    if (clean && idx < 5) {
+      otpInputRefs.current[idx + 1]?.focus();
+    }
+  };
+
+  const handleOtpKeyDown = (idx: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !otpDigits[idx] && idx > 0) {
+      otpInputRefs.current[idx - 1]?.focus();
+    }
+  };
+
+  const normalizedMobile = () => {
+    const raw = mobile.trim();
+    return raw.startsWith('+') ? raw : `+91 ${raw}`;
+  };
+
+  const handleRegisterMobile = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     setErrorMsg(null);
     if (mobile.trim().length < 8) {
       setErrorMsg('Please enter a valid mobile number.');
@@ -111,11 +218,13 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
     try {
       const res = await apiRequest<{ simulatedOtpCode: string }>('/auth/register', {
         method: 'POST',
-        body: { mobile: mobile.trim() },
+        body: { mobile: normalizedMobile() },
       });
       setSimulatedOtp(res.simulatedOtpCode);
-      setOtpInput(res.simulatedOtpCode);
-      setStep(2);
+      const padded = res.simulatedOtpCode.padEnd(6, '').slice(0, 6).split('');
+      setOtpDigits(padded);
+      setOtpRequested(true);
+      setCountdown(24);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to send OTP.');
     } finally {
@@ -126,17 +235,25 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    if (!otpRequested) {
+      await handleRegisterMobile();
+      return;
+    }
+    if (otpValue.trim().length < 6) {
+      setErrorMsg('Please enter the 6-digit verification code.');
+      return;
+    }
     setBusy(true);
     try {
       const payload = await apiRequest<SessionPayload>('/auth/verify-otp', {
         method: 'POST',
-        body: { mobile: mobile.trim(), code: otpInput.trim() },
+        body: { mobile: normalizedMobile(), code: otpValue.trim() },
       });
       if (payload.vendor?.onboardingStatus === 'COMPLETED' && payload.businesses.length > 0) {
         applyAuthSession(payload, '/app/home');
       } else {
         applyAuthSession(payload, '/onboarding');
-        setStep(3);
+        setStep(2);
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Invalid verification code.');
@@ -163,7 +280,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
         },
       });
       await apiRequest('/vendor', { method: 'POST' });
-      setStep(4);
+      setStep(3);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not save profile.');
     } finally {
@@ -195,7 +312,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
         },
       });
       setCreatedBusinessId(res.business.id);
-      setStep(5);
+      setStep(4);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not create business.');
     } finally {
@@ -228,7 +345,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
           startDate: openingDate,
         },
       });
-      setStep(6);
+      setStep(5);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not save opening cash.');
     } finally {
@@ -236,20 +353,20 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
     }
   };
 
-  const handleStep6Continue = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCompleteSetup = async (skipLoan = false) => {
+    setBusy(true);
     setErrorMsg(null);
-    const targetBizId = createdBusinessId || businesses[0]?.id;
-    if (wantsExistingLoan && targetBizId) {
-      const principal = Number(loanPrincipal);
-      const rate = Number(loanRate);
-      const tenure = Number(loanTenure);
-      if (!principal || principal <= 0 || !tenure || tenure <= 0) {
-        setErrorMsg('Please enter valid loan amount and tenure.');
-        return;
-      }
-      setBusy(true);
-      try {
+    try {
+      const targetBizId = createdBusinessId || businesses[0]?.id;
+      if (!skipLoan && wantsExistingLoan && targetBizId) {
+        const principal = Number(loanPrincipal);
+        const rate = Number(loanRate);
+        const tenure = Number(loanTenure);
+        if (!principal || principal <= 0 || !tenure || tenure <= 0) {
+          setErrorMsg('Please enter valid loan principal and tenure.');
+          setBusy(false);
+          return;
+        }
         await apiRequest('/loans', {
           method: 'POST',
           body: {
@@ -262,20 +379,8 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
             disbursedDate: openingDate,
           },
         });
-      } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Could not capture existing loan.');
-        setBusy(false);
-        return;
       }
-      setBusy(false);
-    }
-    setStep(7);
-  };
 
-  const handleActivateDashboard = async () => {
-    setBusy(true);
-    setErrorMsg(null);
-    try {
       await apiRequest('/profile', {
         method: 'PATCH',
         body: {
@@ -286,7 +391,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
       await refreshSession();
       navigate('/app/home');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to activate workspace.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to complete onboarding setup.');
     } finally {
       setBusy(false);
     }
@@ -296,670 +401,1447 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
     setOperatingDays((prev) => (prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d]));
   };
 
+  const offDays = WEEK_DAYS.filter((d) => !operatingDays.includes(d.id)).map((d) => d.id);
+  const estimatedMonthlyEmi = (() => {
+    const p = Number(loanPrincipal) || 0;
+    const r = (Number(loanRate) || 0) / 100 / 12;
+    const n = Math.max(1, Number(loanTenure) || 1);
+    if (p <= 0) return 0;
+    if (r <= 0) return Math.round(p / n);
+    return Math.round((p * r * Math.pow(1 + r, n)) / (Math.pow(1 + r, n) - 1));
+  })();
+  const dailyReserveEstimate = Math.round(estimatedMonthlyEmi / 30);
+
   return (
-    <div className="min-h-screen bg-[#FBFBF9] text-[#17211C] flex flex-col">
-      <header className="border-b border-[#E5E3DC] bg-white px-6 py-4 flex items-center justify-between">
-        <button
-          type="button"
-          onClick={() => navigate('/')}
-          className="inline-flex items-center gap-2 text-sm font-medium text-[#4A5550] hover:text-[#0F4C3A] transition-colors"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>Back to Samriddhi</span>
-        </button>
-        <span className="font-editorial text-xl font-semibold text-[#0F4C3A]">Samriddhi</span>
-        <div className="w-24" />
-      </header>
-
-      <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-12">
-        {mode === 'auth' ? (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            {/* Left: Hybrid Sign-In + Role Selector */}
-            <div className="lg:col-span-7 bg-white border border-[#E5E3DC] rounded-2xl p-6 sm:p-8">
-              <div className="mb-6">
-                <p className="text-xs font-medium text-[#5A655E]">Role-Based Workspace Access</p>
-                <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[#17211C] mt-1">
-                  Sign in to Samriddhi
-                </h1>
-                <p className="text-sm text-[#4A5550] mt-2">
-                  Choose your workspace role and authenticate with Google Sign-In or Mobile OTP.
-                </p>
+    <div className="min-h-screen bg-surface text-on-surface flex flex-col antialiased">
+      {/* Frosted Header matching S2 Mobile & Desktop */}
+      <header className="fixed top-0 left-0 right-0 z-50 pt-safe bg-surface/85 backdrop-blur-xl shadow-[0_1px_8px_rgba(11,16,33,0.04)] border-b border-outline-border/60">
+        <div className="h-16 max-w-[1080px] mx-auto px-4 sm:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <button
+              type="button"
+              aria-label="Back to Samriddhi"
+              onClick={() => {
+                if (mode === 'wizard' && step > 1 && step <= 5) {
+                  setStep(step - 1);
+                } else {
+                  navigate('/');
+                }
+              }}
+              className="w-10 h-10 -ml-1.5 flex items-center justify-center rounded-full text-on-surface hover:bg-surface-container-low transition-colors shrink-0"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="flex items-center gap-2 shrink-0"
+            >
+              <div className="w-8 h-8 rounded-xl bg-primary-container text-on-primary flex items-center justify-center shadow-sm">
+                <Landmark className="w-4 h-4" />
               </div>
+              <span className="font-display text-base font-bold tracking-tight text-on-surface">
+                Samriddhi
+              </span>
+            </button>
 
-              {/* Role Segmented Control */}
-              <div className="grid grid-cols-3 gap-1.5 p-1 bg-[#F4F3EE] rounded-xl mb-6">
-                {(
-                  [
-                    { id: 'VENDOR', label: 'Vendor PWA', icon: Store },
-                    { id: 'LENDER_OFFICER', label: 'Lender Desk', icon: Landmark },
-                    { id: 'PLATFORM_ADMIN', label: 'Admin Console', icon: Shield },
-                  ] as const
-                ).map((r) => {
-                  const Icon = r.icon;
-                  const active = selectedRole === r.id;
-                  return (
-                    <button
-                      key={r.id}
-                      type="button"
-                      onClick={() => setSelectedRole(r.id)}
-                      className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg text-xs font-semibold transition-colors min-h-[44px] ${
-                        active
-                          ? 'bg-white text-[#0F4C3A] shadow-sm'
-                          : 'text-[#5A655E] hover:text-[#17211C]'
+            {mode === 'wizard' && (
+              <>
+                <div className="h-4 w-px bg-outline-border hidden md:block mx-1" />
+                <div className="hidden md:flex items-center gap-1.5 text-xs font-semibold">
+                  {[
+                    { id: 1, label: 'Mobile OTP' },
+                    { id: 2, label: 'Profile' },
+                    { id: 3, label: 'Business Profile' },
+                    { id: 4, label: 'Opening Cash' },
+                    { id: 5, label: 'Loans & Privacy' },
+                  ].map((s) => (
+                    <span
+                      key={s.id}
+                      className={`px-2.5 py-1 rounded-full transition-colors ${
+                        step === s.id
+                          ? 'bg-primary-container text-on-primary-container'
+                          : step > s.id
+                            ? 'text-primary-container'
+                            : 'text-on-surface-variant'
                       }`}
                     >
-                      <Icon className="w-3.5 h-3.5" />
-                      <span className="truncate">{r.label}</span>
-                    </button>
-                  );
-                })}
+                      {s.label}
+                    </span>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={toggleHeaderLanguage}
+              aria-label="Switch Language"
+              className="h-9 px-3 rounded-full bg-surface-container-low hover:bg-surface-container text-on-surface flex items-center gap-1 text-xs font-semibold transition-colors"
+            >
+              <span className={lang === 'en' ? 'font-bold text-primary-container' : ''}>EN</span>
+              <span className="text-outline-variant">/</span>
+              <span className={lang === 'hi' ? 'font-bold text-primary-container' : 'text-on-surface-variant'}>
+                अ
+              </span>
+            </button>
+            {mode === 'wizard' && (
+              <button
+                type="button"
+                onClick={() => setMode('auth')}
+                className="hidden sm:inline-flex text-xs font-semibold text-on-surface-variant hover:text-on-surface px-2.5 py-1.5 rounded-full hover:bg-surface-container-low transition-colors"
+              >
+                Sign in
+              </button>
+            )}
+            <div className="w-8 h-8 rounded-full bg-primary text-on-primary flex items-center justify-center shrink-0">
+              <User className="w-4 h-4" />
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 w-full max-w-[1080px] mx-auto px-4 sm:px-6 pt-24 pb-14 flex flex-col justify-center">
+        {mode === 'auth' ? (
+          /* SIGN-IN WORKSPACE (2-Col Cobalt Ledger Split) */
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
+            <div className="lg:col-span-7 bg-surface-container-lowest border border-outline-border rounded-[24px] p-6 sm:p-8 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)] flex flex-col justify-between gap-6">
+              <div>
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-status-confirmed-bg text-status-confirmed-text text-xs font-semibold mb-3">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Role-Based Workspace Access</span>
+                </div>
+                <h1 className="font-display text-2xl sm:text-[28px] font-extrabold text-on-surface tracking-tight">
+                  Sign in to Samriddhi
+                </h1>
+                <p className="text-sm text-on-surface-variant mt-1.5 leading-relaxed">
+                  Choose your workspace role and authenticate with Google Sign-In or launch the
+                  Mobile OTP onboarding wizard.
+                </p>
+
+                {/* Role Segmented Control */}
+                <div className="grid grid-cols-3 gap-1.5 p-1 bg-surface-container-low rounded-full mt-6">
+                  {(
+                    [
+                      { id: 'VENDOR', label: 'Vendor PWA', icon: Store },
+                      { id: 'LENDER_OFFICER', label: 'Lender Desk', icon: Landmark },
+                      { id: 'PLATFORM_ADMIN', label: 'Admin Console', icon: Shield },
+                    ] as const
+                  ).map((r) => {
+                    const Icon = r.icon;
+                    const active = selectedRole === r.id;
+                    return (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => setSelectedRole(r.id)}
+                        className={`flex items-center justify-center gap-1.5 h-11 px-3 rounded-full text-xs font-semibold transition-all ${
+                          active
+                            ? 'bg-primary-container text-on-primary shadow-sm'
+                            : 'text-on-surface-variant hover:text-on-surface'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{r.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {errorMsg && (
+                  <div
+                    role="alert"
+                    className="mt-5 rounded-xl bg-status-shortfall-bg border border-error-crimson/20 px-4 py-3 text-sm text-status-shortfall-text"
+                  >
+                    {errorMsg}
+                  </div>
+                )}
+
+                <div className="space-y-3.5 mt-6">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      setErrorMsg(null);
+                      setBusy(true);
+                      try {
+                        await loginWithGoogle(selectedRole);
+                      } catch (err) {
+                        setErrorMsg(
+                          err instanceof Error
+                            ? err.message
+                            : 'Google Sign-In popup closed or failed.'
+                        );
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    className="w-full h-12 rounded-full bg-primary-container hover:bg-primary-deep text-on-primary font-semibold text-sm px-5 transition-all shadow-md shadow-primary-container/25 flex items-center justify-center gap-2"
+                  >
+                    <UserCheck className="w-4 h-4" />
+                    <span>
+                      Continue with Google ({selectedRole.replace('_', ' ').toLowerCase()})
+                    </span>
+                  </button>
+
+                  <div className="relative py-2 flex items-center">
+                    <div className="flex-1 border-t border-outline-border" />
+                    <span className="px-3 text-xs text-on-surface-variant">
+                      or shopkeeper mobile onboarding
+                    </span>
+                    <div className="flex-1 border-t border-outline-border" />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('wizard');
+                      setStep(1);
+                      setErrorMsg(null);
+                    }}
+                    className="w-full h-12 rounded-full border border-outline-border bg-surface-container-lowest hover:bg-surface-container-low text-on-surface font-semibold text-sm px-5 transition-colors flex items-center justify-center gap-2"
+                  >
+                    <Smartphone className="w-4 h-4 text-primary-container" />
+                    <span>Register / Sign in with Mobile + OTP Wizard</span>
+                  </button>
+                </div>
               </div>
 
-              {errorMsg && (
-                <div
-                  role="alert"
-                  className="mb-5 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-800"
-                >
-                  {errorMsg}
-                </div>
-              )}
-
-              <div className="space-y-4">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={async () => {
-                    setErrorMsg(null);
-                    setBusy(true);
-                    try {
-                      await loginWithGoogle(selectedRole);
-                    } catch (err) {
-                      setErrorMsg(
-                        err instanceof Error
-                          ? err.message
-                          : 'Google Sign-In popup closed or failed.'
-                      );
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                  className="w-full min-h-[48px] rounded-xl bg-[#0F4C3A] text-white font-semibold text-sm px-4 py-3 hover:bg-[#0B3B2D] transition-colors flex items-center justify-center gap-2"
-                >
-                  <UserCheck className="w-4 h-4" />
-                  <span>
-                    Continue with Google ({selectedRole.replace('_', ' ').toLowerCase()})
-                  </span>
-                </button>
-
-                <div className="relative py-2 flex items-center">
-                  <div className="flex-1 border-t border-[#E5E3DC]" />
-                  <span className="px-3 text-xs text-[#5A655E]">or Vendor Mobile Registration</span>
-                  <div className="flex-1 border-t border-[#E5E3DC]" />
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('wizard');
-                    setStep(1);
-                    setErrorMsg(null);
-                  }}
-                  className="w-full min-h-[48px] rounded-xl border border-[#E5E3DC] bg-[#FBFBF9] text-[#17211C] font-semibold text-sm px-4 py-3 hover:bg-[#F4F3EE] transition-colors flex items-center justify-center gap-2"
-                >
-                  <Smartphone className="w-4 h-4 text-[#0F4C3A]" />
-                  <span>Register / Sign In with Mobile + OTP Wizard</span>
-                </button>
-              </div>
+              <p className="text-xs text-on-surface-variant pt-4 border-t border-outline-border/70">
+                Household withdrawals remain strictly private by default under DPDP Act 2023.
+              </p>
             </div>
 
-            {/* Right: Instant PostgreSQL-Backed Demo Workspaces */}
-            <div className="lg:col-span-5 bg-[#F4F3EE] border border-[#E5E3DC] rounded-2xl p-6 sm:p-8 space-y-5">
-              <div>
-                <p className="text-xs font-medium text-[#5A655E]">Live PostgreSQL Sandbox</p>
-                <h2 className="font-editorial text-xl font-semibold text-[#17211C] mt-1">
-                  Explore Pre-Seeded Workspaces
-                </h2>
-                <p className="text-xs text-[#4A5550] mt-1.5 leading-relaxed">
-                  Launch any role immediately against real PostgreSQL tables, Outbox Worker
-                  forecasts, Consent Guards, and Reconciliation Queues.
-                </p>
+            {/* Right: Midnight Sapphire Live PostgreSQL Sandbox Spotlight */}
+            <div className="lg:col-span-5 bg-midnight-surface text-midnight-text-primary rounded-[24px] p-6 sm:p-7 relative overflow-hidden flex flex-col justify-between gap-5 shadow-xl">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-16 -right-16 w-64 h-64 rounded-full"
+                style={{
+                  background: 'radial-gradient(circle, rgba(37,99,235,0.28) 0%, transparent 70%)',
+                }}
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -bottom-16 -left-16 w-64 h-64 rounded-full"
+                style={{
+                  background: 'radial-gradient(circle, rgba(113,42,226,0.24) 0%, transparent 70%)',
+                }}
+              />
+
+              <div className="relative z-10 space-y-4">
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-midnight-container text-tertiary-soft text-xs font-semibold">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Live PostgreSQL Sandbox</span>
+                </div>
+                <div>
+                  <h2 className="font-display text-xl font-bold text-midnight-text-primary">
+                    Explore Pre-Seeded Workspaces
+                  </h2>
+                  <p className="text-xs text-midnight-text-variant mt-1.5 leading-relaxed">
+                    Launch any role immediately against real PostgreSQL tables, Outbox Worker
+                    forecasts, Consent Guards, and Reconciliation Queues.
+                  </p>
+                </div>
+
+                <div className="space-y-3 pt-1">
+                  {(
+                    [
+                      {
+                        role: 'VENDOR',
+                        title: 'Vendor PWA — Ananya Devi',
+                        desc: '2 businesses · 30-day Cash Plan · V0–V5 · Consent Sharing',
+                      },
+                      {
+                        role: 'LENDER_OFFICER',
+                        title: 'Lender Workspace — Vikram Rathore',
+                        desc: 'Sankalp MFI · Consent-Filtered Dossiers · Callback Simulator',
+                      },
+                      {
+                        role: 'PLATFORM_ADMIN',
+                        title: 'Platform Admin — Meera Iyer',
+                        desc: 'Institutions · Users & Roles · Audited Privileged Access',
+                      },
+                    ] as const
+                  ).map((demo) => (
+                    <button
+                      key={demo.role}
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        setErrorMsg(null);
+                        try {
+                          await loginWithDemoRole(demo.role);
+                        } catch (err) {
+                          setErrorMsg(err instanceof Error ? err.message : 'Demo login failed.');
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="w-full text-left bg-midnight-container/90 hover:bg-midnight-container border border-midnight-border/80 hover:border-primary-container rounded-2xl p-4 transition-all"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-sm text-midnight-text-primary">
+                          {demo.title}
+                        </span>
+                        <ArrowRight className="w-4 h-4 text-primary-fixed shrink-0" />
+                      </div>
+                      <p className="text-xs text-midnight-text-variant mt-1">{demo.desc}</p>
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              <div className="space-y-3">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true);
-                    setErrorMsg(null);
-                    try {
-                      await loginWithDemoRole('VENDOR');
-                    } catch (err) {
-                      setErrorMsg(err instanceof Error ? err.message : 'Demo login failed.');
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                  className="w-full text-left bg-white border border-[#E5E3DC] rounded-xl p-4 hover:border-[#0F4C3A] transition-colors"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-sm text-[#17211C]">
-                      Vendor PWA — Ananya Devi
-                    </span>
-                    <ArrowRight className="w-4 h-4 text-[#0F4C3A]" />
-                  </div>
-                  <p className="text-xs text-[#5A655E] mt-1">
-                    2 businesses · 30-day Cash Plan · V0–V5 · Consent Sharing
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true);
-                    setErrorMsg(null);
-                    try {
-                      await loginWithDemoRole('LENDER_OFFICER');
-                    } catch (err) {
-                      setErrorMsg(err instanceof Error ? err.message : 'Demo login failed.');
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                  className="w-full text-left bg-white border border-[#E5E3DC] rounded-xl p-4 hover:border-[#0F4C3A] transition-colors"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-sm text-[#17211C]">
-                      Lender Workspace — Vikram Rathore
-                    </span>
-                    <ArrowRight className="w-4 h-4 text-[#0F4C3A]" />
-                  </div>
-                  <p className="text-xs text-[#5A655E] mt-1">
-                    Sankalp MFI · Consent-Filtered Dossiers · Payment Callback Simulator
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true);
-                    setErrorMsg(null);
-                    try {
-                      await loginWithDemoRole('PLATFORM_ADMIN');
-                    } catch (err) {
-                      setErrorMsg(err instanceof Error ? err.message : 'Demo login failed.');
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                  className="w-full text-left bg-white border border-[#E5E3DC] rounded-xl p-4 hover:border-[#0F4C3A] transition-colors"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-sm text-[#17211C]">
-                      Platform Admin — Meera Iyer
-                    </span>
-                    <ArrowRight className="w-4 h-4 text-[#0F4C3A]" />
-                  </div>
-                  <p className="text-xs text-[#5A655E] mt-1">
-                    Institutions · Users &amp; Roles · Audited Privileged Access · Demo Reset
-                  </p>
-                </button>
+              <div className="relative z-10 flex items-center justify-between text-[11px] text-midnight-text-variant pt-3 border-t border-midnight-border/60">
+                <span>256-Bit SSL</span>
+                <span>DPDP Act 2023</span>
+                <span>RBI Safe Format</span>
               </div>
             </div>
           </div>
         ) : (
-          /* 7-Step Vendor Onboarding Wizard matching DiagramPro.pdf Page 1 */
-          <div className="max-w-2xl mx-auto bg-white border border-[#E5E3DC] rounded-2xl p-6 sm:p-8">
-            <div className="flex items-center justify-between mb-6">
-              <div>
-                <p className="text-xs font-medium text-[#5A655E]">
-                  Vendor Onboarding · Step {step} of 7
-                </p>
-                <h1 className="font-editorial text-2xl font-semibold text-[#17211C] mt-0.5">
-                  {step === 1 && 'Welcome — Enter Mobile Number'}
-                  {step === 2 && 'Verify One-Time Passcode'}
-                  {step === 3 && 'Your Profile & Accessibility'}
-                  {step === 4 && 'Set Up Your Business'}
-                  {step === 5 && 'Opening Liquid Cash & Start Date'}
-                  {step === 6 && 'Capture an Existing Loan (Optional)'}
-                  {step === 7 && 'Private Household Tracking (Optional)'}
-                </h1>
+          /* 5-STEP COBALT LEDGER ONBOARDING WIZARD */
+          <div className="w-full flex flex-col gap-6">
+            {/* Top 5-Segment Progress Bar */}
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2">
+                  {step === 5 ? (
+                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-tertiary-fixed text-on-tertiary-fixed text-xs font-semibold uppercase tracking-wider">
+                      Final Step
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-primary-container uppercase tracking-wider">
+                      <ShieldCheck className="w-4 h-4" />
+                      Step {step} of 5
+                    </span>
+                  )}
+                  <span className="font-display text-sm font-bold text-on-surface">
+                    {step === 1 && 'Shopkeeper Verification'}
+                    {step === 2 && 'Profile & Accessibility'}
+                    {step === 3 && 'Your Shop Profile'}
+                    {step === 4 && 'Opening Liquid Cash'}
+                    {step === 5 && 'Loans & Household Privacy'}
+                  </span>
+                </div>
+                <span className="text-xs text-on-surface-variant hidden sm:inline">
+                  {step === 1 && 'Phone & Merchant Identity'}
+                  {step === 2 && 'Language & Display Preferences'}
+                  {step === 3 && 'Calibrating Underwriting Rhythm'}
+                  {step === 4 && 'Baseline Daily Close & Forecast'}
+                  {step === 5 && 'RBI Account Aggregator Compliant Firewall'}
+                </span>
               </div>
-              {step <= 2 && (
-                <button
-                  type="button"
-                  onClick={() => setMode('auth')}
-                  className="text-xs font-medium text-[#0F4C3A] hover:underline"
-                >
-                  Back to Sign In
-                </button>
-              )}
-            </div>
 
-            {/* Progress Bar */}
-            <div className="w-full h-1.5 bg-[#F4F3EE] rounded-full overflow-hidden mb-6">
-              <div
-                className="h-full bg-[#0F4C3A] transition-all duration-200"
-                style={{ width: `${Math.round((step / 7) * 100)}%` }}
-              />
+              <div className="grid grid-cols-5 gap-1.5 w-full">
+                {[1, 2, 3, 4, 5].map((seg) => {
+                  const isFinalActive = step === 5 && seg === 5;
+                  const isActive = step === seg && step < 5;
+                  const isComplete = seg < step;
+                  return (
+                    <div
+                      key={seg}
+                      className={`h-1.5 rounded-full transition-all ${
+                        isFinalActive
+                          ? 'bg-tertiary-soft shadow-[0_0_8px_rgba(251,191,36,0.65)]'
+                          : isActive
+                            ? 'bg-primary-container shadow-[0_0_8px_rgba(37,99,235,0.55)]'
+                            : isComplete
+                              ? 'bg-primary'
+                              : 'bg-surface-container-high'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
             </div>
 
             {errorMsg && (
               <div
                 role="alert"
-                className="mb-5 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-800"
+                className="rounded-xl bg-status-shortfall-bg border border-error-crimson/20 px-4 py-3 text-sm text-status-shortfall-text"
               >
                 {errorMsg}
               </div>
             )}
 
+            {/* STEP 1: MOBILE + INLINE 6-DIGIT OTP (Matches S2 Step 1 Mobile & Desktop) */}
             {step === 1 && (
-              <form onSubmit={handleRegisterMobile} className="space-y-4">
-                <div>
-                  <label htmlFor="onb-mobile" className="block text-sm font-medium text-[#17211C] mb-1.5">
-                    Mobile Number
-                  </label>
-                  <input
-                    id="onb-mobile"
-                    type="tel"
-                    required
-                    value={mobile}
-                    onChange={(e) => setMobile(e.target.value)}
-                    placeholder="+91 98765 43210"
-                    className="w-full rounded-xl border border-[#E5E3DC] px-4 py-3 text-sm font-mono-num focus:outline-none focus:border-[#0F4C3A]"
-                  />
-                  <p className="text-xs text-[#5A655E] mt-1.5">
-                    Creates a pending verification session and dispatches a 6-digit OTP via the MVP provider adapter.
+              <div className="bg-surface-container-lowest border border-outline-border rounded-[24px] p-5 sm:p-8 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)]">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+                  {/* Left: Mobile + OTP Verification Form (7 cols) */}
+                  <form onSubmit={handleVerifyOtp} className="lg:col-span-7 flex flex-col gap-5">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 mb-3">
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-status-confirmed-bg text-status-confirmed-text text-xs font-semibold">
+                          <Store className="w-3.5 h-3.5" />
+                          Digital Khata Register
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-container-low text-on-surface-variant text-xs font-semibold">
+                          <ShieldCheck className="w-3.5 h-3.5 text-tertiary-soft" />
+                          RBI Safe Format
+                        </span>
+                      </div>
+                      <h1 className="font-display text-2xl sm:text-[28px] font-extrabold text-on-surface tracking-tight">
+                        Welcome to Samriddhi
+                      </h1>
+                      <p className="text-sm text-on-surface-variant mt-1.5 leading-relaxed">
+                        Enter your mobile number to get started and secure your shop ledger with
+                        automated daily balances and zero-leakage bookkeeping.
+                      </p>
+                    </div>
+
+                    {/* Mobile Number Strip */}
+                    <div className="rounded-2xl bg-surface-container-low p-4 flex flex-col gap-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="onb-mobile"
+                          className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant"
+                        >
+                          Mobile Number
+                        </label>
+                        <span className="inline-flex items-center gap-1 text-xs text-on-surface-variant">
+                          <Lock className="w-3.5 h-3.5 text-primary-container" />
+                          Encrypted &amp; confidential
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div className="h-[52px] px-3.5 rounded-xl bg-surface-container-lowest border border-outline-border flex items-center gap-2 shrink-0 select-none">
+                          <span className="text-xs font-bold text-on-surface tabular-nums">+91</span>
+                        </div>
+                        <div className="flex-1 h-[52px] rounded-xl bg-surface-container-lowest border border-outline-border px-3.5 flex items-center justify-between gap-2 focus-within:ring-2 focus-within:ring-primary-container">
+                          <input
+                            id="onb-mobile"
+                            type="tel"
+                            required
+                            value={mobile}
+                            onChange={(e) => {
+                              setMobile(e.target.value);
+                              if (otpRequested) setOtpRequested(false);
+                            }}
+                            placeholder="98765 43210"
+                            className="w-full bg-transparent text-base font-semibold tabular-nums text-on-surface focus:outline-none"
+                          />
+                          {otpRequested && (
+                            <button
+                              type="button"
+                              onClick={() => setOtpRequested(false)}
+                              className="text-xs font-semibold text-primary-container hover:underline shrink-0"
+                            >
+                              Edit
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Active 6-Digit OTP Box Grid (shown once OTP requested or ready to send) */}
+                    {otpRequested ? (
+                      <div className="rounded-2xl bg-surface p-5 border border-outline-border flex flex-col gap-4">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <span className="font-display text-base font-bold text-on-surface block">
+                              One-Time Password
+                            </span>
+                            <p className="text-xs text-on-surface-variant mt-0.5">
+                              Enter 6-digit OTP sent to{' '}
+                              <span className="font-semibold text-on-surface tabular-nums">
+                                {normalizedMobile()}
+                              </span>
+                            </p>
+                          </div>
+                          <div className="w-8 h-8 rounded-full bg-primary-fixed text-primary-container flex items-center justify-center shrink-0">
+                            <MessageSquare className="w-4 h-4" />
+                          </div>
+                        </div>
+
+                        {simulatedOtp && (
+                          <div className="px-3.5 py-2.5 rounded-xl bg-status-confirmed-bg flex items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2 text-status-confirmed-text font-medium">
+                              <KeyRound className="w-4 h-4 shrink-0" />
+                              <span>Simulated SMS OTP auto-detected:</span>
+                            </div>
+                            <span className="font-bold text-primary-container tabular-nums tracking-widest">
+                              {simulatedOtp}
+                            </span>
+                          </div>
+                        )}
+
+                        {/* 6 Prominent Interactive OTP Inputs */}
+                        <div className="grid grid-cols-6 gap-2 sm:gap-3 w-full">
+                          {otpDigits.map((digit, idx) => (
+                            <input
+                              key={idx}
+                              ref={(el) => {
+                                otpInputRefs.current[idx] = el;
+                              }}
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={6}
+                              aria-label={`OTP digit ${idx + 1}`}
+                              value={digit}
+                              onChange={(e) => handleOtpDigitChange(idx, e.target.value)}
+                              onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                              className="h-14 sm:h-16 w-full rounded-xl bg-surface-container-lowest border border-outline-border text-center font-display text-2xl sm:text-3xl font-extrabold tabular-nums text-on-surface focus:outline-none focus:ring-2 focus:ring-primary-container shadow-xs"
+                            />
+                          ))}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-on-surface-variant">
+                          <span>
+                            {countdown > 0 ? (
+                              <>
+                                Resend code in{' '}
+                                <strong className="text-on-surface tabular-nums">
+                                  0:{countdown < 10 ? `0${countdown}` : countdown}
+                                </strong>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void handleRegisterMobile()}
+                                className="text-primary-container font-semibold hover:underline"
+                              >
+                                Resend OTP now
+                              </button>
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleRegisterMobile()}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-surface-container-low hover:bg-surface-container text-on-surface font-semibold transition-colors"
+                          >
+                            <Phone className="w-3.5 h-3.5 text-primary-deep" />
+                            <span>Via WhatsApp</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+
+                    <div className="flex flex-col gap-2.5 pt-1">
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="w-full h-[52px] rounded-full bg-primary-container hover:bg-primary-deep text-on-primary font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-primary-container/25 active:scale-[0.99] transition-all disabled:opacity-60"
+                      >
+                        <span>
+                          {busy
+                            ? otpRequested
+                              ? 'Verifying...'
+                              : 'Sending OTP...'
+                            : otpRequested
+                              ? 'Verify and continue'
+                              : 'Send 6-digit OTP'}
+                        </span>
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                      <p className="text-center text-xs text-on-surface-variant">
+                        Prefer Google?{' '}
+                        <button
+                          type="button"
+                          onClick={() => setMode('auth')}
+                          className="text-primary-container font-semibold hover:underline"
+                        >
+                          Sign in with Google or Sandbox
+                        </button>
+                      </p>
+                    </div>
+                  </form>
+
+                  {/* Right: Midnight Sapphire Trust & Privacy Spotlight (5 cols) */}
+                  <div className="lg:col-span-5 bg-midnight-surface text-midnight-text-primary rounded-[20px] p-6 relative overflow-hidden flex flex-col justify-between gap-6 shadow-xl">
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -top-16 -right-16 w-64 h-64 rounded-full"
+                      style={{
+                        background:
+                          'radial-gradient(circle, rgba(37,99,235,0.28) 0%, transparent 70%)',
+                      }}
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -bottom-16 -left-16 w-64 h-64 rounded-full"
+                      style={{
+                        background:
+                          'radial-gradient(circle, rgba(113,42,226,0.24) 0%, transparent 70%)',
+                      }}
+                    />
+
+                    <div className="relative z-10 flex flex-col gap-4">
+                      <div className="inline-flex items-center gap-1.5 self-start px-3 py-1 rounded-full bg-midnight-container text-tertiary-soft text-xs font-semibold">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Private Shop Ledger Guarantee</span>
+                      </div>
+                      <div>
+                        <h2 className="font-display text-xl font-bold text-midnight-text-primary">
+                          Your Daily Khata Stays 100% Confidential
+                        </h2>
+                        <p className="text-xs text-midnight-text-variant leading-relaxed mt-1.5">
+                          Samriddhi keeps your daily cash sales, udhaar, and expense records
+                          private. NBFCs and partner banks cannot view your balance sheets without
+                          your explicit one-click authorization.
+                        </p>
+                      </div>
+
+                      <div className="bg-midnight-container/85 rounded-xl p-4 space-y-2">
+                        <span className="text-[11px] font-bold text-tertiary-soft uppercase tracking-wider block">
+                          Why verify your phone?
+                        </span>
+                        <ul className="space-y-2 text-xs text-midnight-text-primary">
+                          <li className="flex items-center gap-2">
+                            <CheckCircle2 className="w-4 h-4 text-primary-container shrink-0" />
+                            <span>Daily cash balance &amp; reserve alerts before EMI dates</span>
+                          </li>
+                          <li className="flex items-center gap-2">
+                            <CheckCircle2 className="w-4 h-4 text-primary-container shrink-0" />
+                            <span>Instant zero-variance daily close checks</span>
+                          </li>
+                          <li className="flex items-center gap-2">
+                            <CheckCircle2 className="w-4 h-4 text-primary-container shrink-0" />
+                            <span>Encrypted cloud backup for customer credit &amp; payables</span>
+                          </li>
+                        </ul>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        {[
+                          { label: '256-Bit SSL', icon: Lock, color: 'text-primary-container' },
+                          { label: 'DPDP Safe', icon: Shield, color: 'text-secondary-fixed' },
+                          { label: 'Private Vault', icon: ShieldCheck, color: 'text-tertiary-soft' },
+                        ].map((b) => {
+                          const Icon = b.icon;
+                          return (
+                            <div
+                              key={b.label}
+                              className="bg-midnight-container-low rounded-lg p-2.5 flex flex-col items-center justify-center text-center gap-1"
+                            >
+                              <Icon className={`w-4 h-4 ${b.color}`} />
+                              <span className="text-[11px] font-semibold text-midnight-text-primary">
+                                {b.label}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Merchant Social Proof Footer */}
+                    <div className="relative z-10 flex items-center gap-3 bg-midnight-container/60 rounded-xl p-3">
+                      <div className="flex -space-x-2 shrink-0">
+                        <span className="h-7 w-7 rounded-full bg-primary-container text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-midnight-surface">
+                          MK
+                        </span>
+                        <span className="h-7 w-7 rounded-full bg-secondary-container text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-midnight-surface">
+                          RS
+                        </span>
+                        <span className="h-7 w-7 rounded-full bg-tertiary-soft text-midnight-surface text-[10px] font-bold flex items-center justify-center ring-2 ring-midnight-surface">
+                          +42k
+                        </span>
+                      </div>
+                      <span className="text-xs text-midnight-text-variant">
+                        Trusted by <strong className="text-white">42,000+</strong> Kirana &amp;
+                        wholesale merchants across India.
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* STEP 2: PROFILE & ACCESSIBILITY */}
+            {step === 2 && (
+              <div className="max-w-2xl mx-auto w-full bg-surface-container-lowest border border-outline-border rounded-[24px] p-6 sm:p-8 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)]">
+                <div className="mb-6">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-status-confirmed-bg text-status-confirmed-text text-xs font-semibold mb-2">
+                    <User className="w-3.5 h-3.5" />
+                    Merchant Identity
+                  </span>
+                  <h1 className="font-display text-2xl font-extrabold text-on-surface">
+                    Your profile &amp; reading comfort
+                  </h1>
+                  <p className="text-sm text-on-surface-variant mt-1">
+                    Personalize your ledger language and daylight readability settings.
                   </p>
                 </div>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full min-h-[48px] rounded-xl bg-[#0F4C3A] text-white font-semibold text-sm hover:bg-[#0B3B2D] transition-colors"
-                >
-                  {busy ? 'Sending OTP...' : 'Continue to OTP Verification'}
-                </button>
-              </form>
-            )}
 
-            {step === 2 && (
-              <form onSubmit={handleVerifyOtp} className="space-y-4">
-                {simulatedOtp && (
-                  <div className="rounded-xl bg-[#F4F3EE] border border-[#E5E3DC] p-4 flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-xs text-[#4A5550]">
-                      <KeyRound className="w-4 h-4 text-[#0F4C3A]" />
-                      <span>Simulated SMS Provider Code:</span>
-                    </div>
-                    <span className="font-mono-num text-base font-bold text-[#0F4C3A]">
-                      {simulatedOtp}
-                    </span>
-                  </div>
-                )}
-                <div>
-                  <label htmlFor="onb-otp" className="block text-sm font-medium text-[#17211C] mb-1.5">
-                    Enter 6-Digit Verification Code
-                  </label>
-                  <input
-                    id="onb-otp"
-                    type="text"
-                    required
-                    maxLength={6}
-                    value={otpInput}
-                    onChange={(e) => setOtpInput(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5E3DC] px-4 py-3 text-base font-mono-num tracking-widest focus:outline-none focus:border-[#0F4C3A]"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full min-h-[48px] rounded-xl bg-[#0F4C3A] text-white font-semibold text-sm hover:bg-[#0B3B2D] transition-colors"
-                >
-                  {busy ? 'Verifying...' : 'Verify Code & Create Session'}
-                </button>
-              </form>
-            )}
-
-            {step === 3 && (
-              <form onSubmit={handleSaveProfile} className="space-y-4">
-                <div>
-                  <label htmlFor="onb-name" className="block text-sm font-medium text-[#17211C] mb-1.5">
-                    Your Full Name
-                  </label>
-                  <input
-                    id="onb-name"
-                    type="text"
-                    required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="e.g., Kavita Sharma"
-                    className="w-full rounded-xl border border-[#E5E3DC] px-4 py-3 text-sm focus:outline-none focus:border-[#0F4C3A]"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="onb-lang" className="block text-sm font-medium text-[#17211C] mb-1.5">
-                    Preferred Language
-                  </label>
-                  <select
-                    id="onb-lang"
-                    value={language}
-                    onChange={(e) => setLanguage(e.target.value as 'en' | 'hi' | 'mr' | 'ta' | 'te')}
-                    className="w-full rounded-xl border border-[#E5E3DC] px-4 py-3 text-sm bg-white focus:outline-none focus:border-[#0F4C3A]"
-                  >
-                    <option value="en">English</option>
-                    <option value="hi">Hindi (हिन्दी)</option>
-                    <option value="mr">Marathi (मराठी)</option>
-                    <option value="ta">Tamil (தமிழ்)</option>
-                    <option value="te">Telugu (తెలుగు)</option>
-                  </select>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <label className="flex items-center gap-3 p-3.5 rounded-xl border border-[#E5E3DC] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={largeText}
-                      onChange={(e) => setLargeText(e.target.checked)}
-                      className="w-4 h-4 accent-[#0F4C3A]"
-                    />
-                    <span className="text-sm text-[#17211C]">Larger readable text</span>
-                  </label>
-                  <label className="flex items-center gap-3 p-3.5 rounded-xl border border-[#E5E3DC] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={highContrast}
-                      onChange={(e) => setHighContrast(e.target.checked)}
-                      className="w-4 h-4 accent-[#0F4C3A]"
-                    />
-                    <span className="text-sm text-[#17211C]">High-contrast daylight mode</span>
-                  </label>
-                </div>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full min-h-[48px] rounded-xl bg-[#0F4C3A] text-white font-semibold text-sm hover:bg-[#0B3B2D] transition-colors"
-                >
-                  {busy ? 'Saving Profile...' : 'Continue to Business Setup'}
-                </button>
-              </form>
-            )}
-
-            {step === 4 && (
-              <form onSubmit={handleSaveBusiness} className="space-y-4">
-                <div>
-                  <label htmlFor="onb-biz" className="block text-sm font-medium text-[#17211C] mb-1.5">
-                    Business / Shop Name
-                  </label>
-                  <input
-                    id="onb-biz"
-                    type="text"
-                    required
-                    value={businessName}
-                    onChange={(e) => setBusinessName(e.target.value)}
-                    placeholder="e.g., Kavita Kirana & Provisions"
-                    className="w-full rounded-xl border border-[#E5E3DC] px-4 py-3 text-sm focus:outline-none focus:border-[#0F4C3A]"
-                  />
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <form onSubmit={handleSaveProfile} className="space-y-5">
                   <div>
-                    <label htmlFor="onb-type" className="block text-sm font-medium text-[#17211C] mb-1.5">
-                      Business Category
+                    <label
+                      htmlFor="onb-name"
+                      className="block text-sm font-semibold text-on-surface mb-1.5"
+                    >
+                      Your full name
+                    </label>
+                    <input
+                      id="onb-name"
+                      type="text"
+                      required
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="e.g., Kavita Sharma"
+                      className="w-full h-[52px] rounded-xl bg-surface-container-low px-4 text-base text-on-surface focus:bg-surface-container-lowest focus:outline-none focus:ring-2 focus:ring-primary-container transition-all"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="onb-lang"
+                      className="block text-sm font-semibold text-on-surface mb-1.5"
+                    >
+                      Preferred language
                     </label>
                     <select
-                      id="onb-type"
-                      value={businessType}
-                      onChange={(e) => setBusinessType(e.target.value)}
-                      className="w-full rounded-xl border border-[#E5E3DC] px-4 py-3 text-sm bg-white focus:outline-none focus:border-[#0F4C3A]"
+                      id="onb-lang"
+                      value={language}
+                      onChange={(e) =>
+                        setLanguage(e.target.value as 'en' | 'hi' | 'mr' | 'ta' | 'te')
+                      }
+                      className="w-full h-[52px] rounded-xl bg-surface-container-low px-4 text-sm font-medium text-on-surface focus:bg-surface-container-lowest focus:outline-none focus:ring-2 focus:ring-primary-container"
                     >
-                      {BUSINESS_TYPES.map((t) => (
-                        <option key={t} value={t}>
-                          {t}
-                        </option>
-                      ))}
+                      <option value="en">English</option>
+                      <option value="hi">Hindi (हिन्दी)</option>
+                      <option value="mr">Marathi (मराठी)</option>
+                      <option value="ta">Tamil (தமிழ்)</option>
+                      <option value="te">Telugu (తెలుగు)</option>
                     </select>
                   </div>
-                  <div>
-                    <label htmlFor="onb-loc" className="block text-sm font-medium text-[#17211C] mb-1.5">
-                      City / Market Area
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="flex items-center gap-3 p-4 rounded-xl bg-surface-container-low cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={largeText}
+                        onChange={(e) => setLargeText(e.target.checked)}
+                        className="w-4 h-4 accent-primary-container"
+                      />
+                      <span className="text-sm font-medium text-on-surface">
+                        Larger readable text
+                      </span>
                     </label>
-                    <input
-                      id="onb-loc"
-                      type="text"
-                      value={location}
-                      onChange={(e) => setLocation(e.target.value)}
-                      className="w-full rounded-xl border border-[#E5E3DC] px-4 py-3 text-sm focus:outline-none focus:border-[#0F4C3A]"
-                    />
+                    <label className="flex items-center gap-3 p-4 rounded-xl bg-surface-container-low cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={highContrast}
+                        onChange={(e) => setHighContrast(e.target.checked)}
+                        className="w-4 h-4 accent-primary-container"
+                      />
+                      <span className="text-sm font-medium text-on-surface">
+                        High-contrast daylight mode
+                      </span>
+                    </label>
                   </div>
-                </div>
-                <div>
-                  <span className="block text-sm font-medium text-[#17211C] mb-2">
-                    Operating Days ({operatingDays.length} days/week)
-                  </span>
-                  <div className="flex flex-wrap gap-2">
-                    {WEEK_DAYS.map((d) => {
-                      const active = operatingDays.includes(d);
-                      return (
-                        <button
-                          key={d}
-                          type="button"
-                          onClick={() => toggleDay(d)}
-                          className={`px-3.5 py-2 rounded-lg text-xs font-semibold border min-h-[40px] transition-colors ${
-                            active
-                              ? 'bg-[#0F4C3A] text-white border-[#0F4C3A]'
-                              : 'bg-white text-[#4A5550] border-[#E5E3DC] hover:bg-[#F4F3EE]'
-                          }`}
-                        >
-                          {d}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full min-h-[48px] rounded-xl bg-[#0F4C3A] text-white font-semibold text-sm hover:bg-[#0B3B2D] transition-colors flex items-center justify-center gap-2"
-                >
-                  <Building2 className="w-4 h-4" />
-                  <span>{busy ? 'Creating Business...' : 'Save Business & Continue'}</span>
-                </button>
-              </form>
+
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="w-full h-[52px] rounded-full bg-primary-container hover:bg-primary-deep text-on-primary font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-primary-container/25 transition-all"
+                  >
+                    <span>{busy ? 'Saving profile...' : 'Continue to business setup'}</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </form>
+              </div>
             )}
 
-            {step === 5 && (
-              <form onSubmit={handleSaveOpeningCash} className="space-y-4">
-                <p className="text-sm text-[#4A5550]">
-                  Record how much liquid business cash you are starting with today so Daily Close
-                  and 3-scenario forecasts stay accurate.
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label htmlFor="onb-cash" className="block text-sm font-medium text-[#17211C] mb-1.5">
-                      Opening Physical Cash (₹)
-                    </label>
-                    <input
-                      id="onb-cash"
-                      type="number"
-                      min="0"
-                      step="1"
-                      required
-                      value={openingCashRupees}
-                      onChange={(e) => setOpeningCashRupees(e.target.value)}
-                      className="w-full rounded-xl border border-[#E5E3DC] px-4 py-3 text-sm font-mono-num focus:outline-none focus:border-[#0F4C3A]"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="onb-bank" className="block text-sm font-medium text-[#17211C] mb-1.5">
-                      Optional UPI / Bank Balance (₹)
-                    </label>
-                    <input
-                      id="onb-bank"
-                      type="number"
-                      min="0"
-                      step="1"
-                      value={openingBankRupees}
-                      onChange={(e) => setOpeningBankRupees(e.target.value)}
-                      className="w-full rounded-xl border border-[#E5E3DC] px-4 py-3 text-sm font-mono-num focus:outline-none focus:border-[#0F4C3A]"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label htmlFor="onb-date" className="block text-sm font-medium text-[#17211C] mb-1.5">
-                    Ledger Start Date
-                  </label>
-                  <input
-                    id="onb-date"
-                    type="date"
-                    required
-                    value={openingDate}
-                    onChange={(e) => setOpeningDate(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5E3DC] px-4 py-3 text-sm font-mono-num focus:outline-none focus:border-[#0F4C3A]"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full min-h-[48px] rounded-xl bg-[#0F4C3A] text-white font-semibold text-sm hover:bg-[#0B3B2D] transition-colors flex items-center justify-center gap-2"
-                >
-                  <Wallet className="w-4 h-4" />
-                  <span>{busy ? 'Saving Opening Balance...' : 'Save Opening Cash & Continue'}</span>
-                </button>
-              </form>
-            )}
-
-            {step === 6 && (
-              <form onSubmit={handleStep6Continue} className="space-y-5">
-                <p className="text-sm text-[#4A5550]">
-                  Do you already have an active business loan or MFI facility? Capturing it now lets
-                  Samriddhi compute your upcoming repayment schedule and reserve target.
-                </p>
-                <div className="grid grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setWantsExistingLoan(true)}
-                    className={`p-4 rounded-xl border text-left transition-colors ${
-                      wantsExistingLoan
-                        ? 'border-[#0F4C3A] bg-[#0F4C3A]/5'
-                        : 'border-[#E5E3DC] bg-white'
-                    }`}
-                  >
-                    <p className="font-semibold text-sm text-[#17211C]">Yes, capture first loan</p>
-                    <p className="text-xs text-[#5A655E] mt-0.5">Generate schedule &amp; alerts</p>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setWantsExistingLoan(false)}
-                    className={`p-4 rounded-xl border text-left transition-colors ${
-                      !wantsExistingLoan
-                        ? 'border-[#0F4C3A] bg-[#0F4C3A]/5'
-                        : 'border-[#E5E3DC] bg-white'
-                    }`}
-                  >
-                    <p className="font-semibold text-sm text-[#17211C]">No, skip for now</p>
-                    <p className="text-xs text-[#5A655E] mt-0.5">Add loans later in V2 Loans</p>
-                  </button>
-                </div>
-
-                {wantsExistingLoan && (
-                  <div className="space-y-3 p-4 rounded-xl bg-[#F4F3EE] border border-[#E5E3DC]">
+            {/* STEP 3: BUSINESS & OPERATING DAYS (Matches S2 Step 3 Mobile & Desktop) */}
+            {step === 3 && (
+              <div className="bg-surface-container-lowest border border-outline-border rounded-[24px] p-5 sm:p-8 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)]">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+                  {/* Left: Business Form (7 cols) */}
+                  <form onSubmit={handleSaveBusiness} className="lg:col-span-7 flex flex-col gap-6">
                     <div>
-                      <label htmlFor="onb-lender" className="block text-xs font-medium text-[#17211C] mb-1">
-                        Lender / MFI Name
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-status-confirmed-bg text-primary-container text-xs font-semibold mb-2.5">
+                        <Store className="w-3.5 h-3.5" />
+                        Store Demographics
+                      </span>
+                      <h1 className="font-display text-2xl sm:text-[28px] font-extrabold text-on-surface tracking-tight">
+                        Tell us about your business
+                      </h1>
+                      <p className="text-sm text-on-surface-variant mt-1.5 leading-relaxed">
+                        Helps us calibrate daily sales peaks, inventory cycles, and realistic
+                        cashflow rhythms.
+                      </p>
+                    </div>
+
+                    {/* Shop Name */}
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between">
+                        <label
+                          htmlFor="onb-biz"
+                          className="text-sm font-semibold text-on-surface"
+                        >
+                          Shop or business name
+                        </label>
+                        <span className="text-xs text-on-surface-variant">Required</span>
+                      </div>
+                      <div className="relative flex items-center">
+                        <Store className="w-5 h-5 text-outline absolute left-4 pointer-events-none" />
+                        <input
+                          id="onb-biz"
+                          type="text"
+                          required
+                          value={businessName}
+                          onChange={(e) => setBusinessName(e.target.value)}
+                          placeholder="e.g., Sharma Kirana & General Store"
+                          className="w-full h-[52px] pl-12 pr-4 bg-surface-container-low text-on-surface text-base font-semibold rounded-xl focus:outline-none focus:bg-surface-container-lowest focus:ring-2 focus:ring-primary-container transition-all"
+                        />
+                      </div>
+                      <p className="text-xs text-on-surface-variant flex items-center gap-1">
+                        <Info className="w-3.5 h-3.5 shrink-0" />
+                        Used on digital daily khata slips &amp; lender audit statements
+                      </p>
+                    </div>
+
+                    {/* Category Chips */}
+                    <div className="flex flex-col gap-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-semibold text-on-surface">Category</span>
+                        <span className="text-xs font-medium text-primary-container">
+                          Single choice
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {BUSINESS_CATEGORIES.map((cat) => {
+                          const Icon = cat.icon;
+                          const selected = businessType === cat.label;
+                          return (
+                            <button
+                              key={cat.label}
+                              type="button"
+                              onClick={() => setBusinessType(cat.label)}
+                              className={`h-10 px-4 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-all ${
+                                selected
+                                  ? 'bg-status-confirmed-bg text-primary-container ring-1 ring-primary-container shadow-xs'
+                                  : 'bg-surface-container-low text-on-surface hover:bg-surface-container'
+                              }`}
+                            >
+                              <Icon className="w-4 h-4 shrink-0" />
+                              <span>{cat.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Market / City */}
+                    <div className="flex flex-col gap-1.5">
+                      <label htmlFor="onb-loc" className="text-sm font-semibold text-on-surface">
+                        City / market area
                       </label>
                       <input
-                        id="onb-lender"
+                        id="onb-loc"
                         type="text"
-                        value={loanLender}
-                        onChange={(e) => setLoanLender(e.target.value)}
-                        className="w-full rounded-lg border border-[#E5E3DC] bg-white px-3 py-2 text-sm"
+                        value={location}
+                        onChange={(e) => setLocation(e.target.value)}
+                        className="w-full h-[48px] px-4 bg-surface-container-low text-on-surface text-sm rounded-xl focus:outline-none focus:bg-surface-container-lowest focus:ring-2 focus:ring-primary-container"
                       />
                     </div>
-                    <div className="grid grid-cols-3 gap-3">
-                      <div>
-                        <label htmlFor="onb-amt" className="block text-xs font-medium text-[#17211C] mb-1">
-                          Principal (₹)
-                        </label>
+
+                    {/* Weekly Working Days */}
+                    <div className="flex flex-col gap-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-semibold text-on-surface">
+                          Weekly working days
+                        </span>
+                        <span className="text-xs text-on-surface-variant">
+                          Tap days your shop opens
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-7 gap-1.5">
+                        {WEEK_DAYS.map((d) => {
+                          const active = operatingDays.includes(d.id);
+                          return (
+                            <button
+                              key={d.id}
+                              type="button"
+                              onClick={() => toggleDay(d.id)}
+                              className={`h-13 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 ${
+                                active
+                                  ? 'bg-primary-container text-on-primary shadow-sm'
+                                  : 'bg-surface-container-low text-on-surface-variant hover:bg-surface-container'
+                              }`}
+                            >
+                              <span className="font-display text-sm font-bold">{d.short}</span>
+                              {active ? (
+                                <Check className="w-3.5 h-3.5" />
+                              ) : (
+                                <span className="text-[10px] font-semibold opacity-70">OFF</span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-surface-container-low text-xs">
+                        <span className="font-semibold text-on-surface inline-flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-primary-container" />
+                          {operatingDays.length} day{operatingDays.length === 1 ? '' : 's'} active
+                          per week
+                        </span>
+                        <span className="text-on-surface-variant">
+                          {offDays.length === 0 ? 'Open daily' : `Off: ${offDays.join(', ')}`}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-1">
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="w-full sm:w-auto px-8 h-[52px] rounded-full bg-primary-container hover:bg-primary-deep text-on-primary font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-primary-container/25 transition-all"
+                      >
+                        <span>{busy ? 'Saving shop...' : 'Save and continue'}</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                      <span className="text-xs text-on-surface-variant">
+                        Configurable anytime in shop settings
+                      </span>
+                    </div>
+                  </form>
+
+                  {/* Right: AI Rhythm Projection Spotlight (5 cols) */}
+                  <div className="lg:col-span-5 flex flex-col gap-4">
+                    <div className="relative overflow-hidden rounded-[20px] bg-midnight-surface text-midnight-text-primary p-5 sm:p-6 shadow-xl">
+                      <div className="pointer-events-none absolute -top-16 -right-16 w-48 h-48 rounded-full bg-primary-container/30 blur-3xl" />
+                      <div className="pointer-events-none absolute -bottom-16 -left-16 w-48 h-48 rounded-full bg-secondary/25 blur-3xl" />
+
+                      <div className="relative z-10 flex flex-col gap-4">
+                        <div className="inline-flex items-center gap-1.5 self-start px-3 py-1 rounded-full bg-midnight-container text-secondary-fixed text-[11px] font-bold uppercase tracking-wider">
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>AI Rhythm Projection</span>
+                        </div>
+
+                        <p className="text-sm text-midnight-text-primary leading-relaxed">
+                          {businessType} stores typically clock{' '}
+                          <span className="font-semibold text-tertiary-soft">
+                            40% higher UPI collections
+                          </span>{' '}
+                          on Saturday evenings. We will tune your settlement reserve alerts
+                          accordingly.
+                        </p>
+
+                        {/* Micro-Bar Forecast SVG */}
+                        <div className="bg-midnight-container-low rounded-xl p-4 flex flex-col gap-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-midnight-text-variant">Predicted Daily Inflow</span>
+                            <span className="text-tertiary-soft font-bold">Weekend Peak</span>
+                          </div>
+                          <div className="h-24 w-full pt-1">
+                            <svg
+                              className="w-full h-full overflow-visible"
+                              fill="none"
+                              viewBox="0 0 280 90"
+                              aria-label="Predicted weekly inflow rhythm"
+                            >
+                              <line
+                                stroke="#2A3358"
+                                strokeDasharray="2 3"
+                                strokeWidth="1"
+                                x1="0"
+                                x2="280"
+                                y1="62"
+                                y2="62"
+                              />
+                              {WEEK_DAYS.map((d, idx) => {
+                                const open = operatingDays.includes(d.id);
+                                const heights = [38, 42, 45, 50, 62, 74, 48];
+                                const h = open ? heights[idx] : 10;
+                                const isPeak = idx === 5 && open;
+                                const x = 10 + idx * 40;
+                                const y = 78 - h;
+                                return (
+                                  <g key={d.id} opacity={open ? 1 : 0.35}>
+                                    <rect
+                                      x={x}
+                                      y={y}
+                                      width="22"
+                                      height={h}
+                                      rx="4"
+                                      fill={isPeak ? '#FBBF24' : open ? '#2563EB' : '#2A3358'}
+                                    />
+                                    <text
+                                      x={x + 11}
+                                      y="88"
+                                      fill={isPeak ? '#FBBF24' : '#A5B0CC'}
+                                      fontSize="9"
+                                      fontWeight={isPeak ? '700' : '500'}
+                                      textAnchor="middle"
+                                    >
+                                      {d.short}
+                                    </text>
+                                  </g>
+                                );
+                              })}
+                            </svg>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div className="bg-midnight-container rounded-xl p-3">
+                            <span className="text-[11px] text-midnight-text-variant block">
+                              Estimated Peak Day
+                            </span>
+                            <span className="text-sm font-bold tabular-nums text-white">
+                              ₹24,800
+                            </span>
+                          </div>
+                          <div className="bg-midnight-container rounded-xl p-3">
+                            <span className="text-[11px] text-midnight-text-variant block">
+                              Weekday Average
+                            </span>
+                            <span className="text-sm font-bold tabular-nums text-white">
+                              ₹14,250
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="bg-surface-container-low rounded-[20px] p-5 space-y-3">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant block">
+                        Why this matters for your credit line
+                      </span>
+                      <div className="flex items-start gap-2.5">
+                        <div className="w-8 h-8 rounded-lg bg-surface-container-lowest text-primary-container flex items-center justify-center shrink-0 shadow-xs">
+                          <Sliders className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h4 className="text-xs font-bold text-on-surface">
+                            Automated Daily Reserve Tuning
+                          </h4>
+                          <p className="text-xs text-on-surface-variant mt-0.5">
+                            Lower cash hold on quiet days so working capital stays free for supplier
+                            replenishment.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-start gap-2.5">
+                        <div className="w-8 h-8 rounded-lg bg-surface-container-lowest text-tertiary-soft flex items-center justify-center shrink-0 shadow-xs">
+                          <Calendar className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h4 className="text-xs font-bold text-on-surface">
+                            No Surprise Shortfall Alerts
+                          </h4>
+                          <p className="text-xs text-on-surface-variant mt-0.5">
+                            Forecasts automatically skip your designated off-days, keeping
+                            confidence scores honest.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* STEP 4: OPENING LIQUID CASH */}
+            {step === 4 && (
+              <div className="max-w-2xl mx-auto w-full bg-surface-container-lowest border border-outline-border rounded-[24px] p-6 sm:p-8 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)]">
+                <div className="mb-6">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-status-confirmed-bg text-status-confirmed-text text-xs font-semibold mb-2">
+                    <Wallet className="w-3.5 h-3.5" />
+                    Opening Cash Baseline
+                  </span>
+                  <h1 className="font-display text-2xl font-extrabold text-on-surface">
+                    Starting liquid business cash
+                  </h1>
+                  <p className="text-sm text-on-surface-variant mt-1">
+                    Separate physical cash in your drawer from bank/UPI balance so Daily Close and
+                    3-scenario forecasts start accurately.
+                  </p>
+                </div>
+
+                <form onSubmit={handleSaveOpeningCash} className="space-y-5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label
+                        htmlFor="onb-cash"
+                        className="block text-sm font-semibold text-on-surface mb-1.5"
+                      >
+                        Opening physical cash
+                      </label>
+                      <div className="relative flex items-center">
+                        <span className="absolute left-4 text-base font-semibold text-on-surface-variant">
+                          ₹
+                        </span>
                         <input
-                          id="onb-amt"
+                          id="onb-cash"
                           type="number"
-                          value={loanPrincipal}
-                          onChange={(e) => setLoanPrincipal(e.target.value)}
-                          className="w-full rounded-lg border border-[#E5E3DC] bg-white px-3 py-2 text-sm font-mono-num"
+                          min="0"
+                          step="1"
+                          required
+                          value={openingCashRupees}
+                          onChange={(e) => setOpeningCashRupees(e.target.value)}
+                          className="w-full h-[52px] pl-9 pr-4 rounded-xl bg-surface-container-low text-base font-semibold tabular-nums text-on-surface focus:bg-surface-container-lowest focus:outline-none focus:ring-2 focus:ring-primary-container"
                         />
                       </div>
-                      <div>
-                        <label htmlFor="onb-rate" className="block text-xs font-medium text-[#17211C] mb-1">
-                          Interest % p.a.
-                        </label>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="onb-bank"
+                        className="block text-sm font-semibold text-on-surface mb-1.5"
+                      >
+                        UPI / business bank balance
+                      </label>
+                      <div className="relative flex items-center">
+                        <span className="absolute left-4 text-base font-semibold text-on-surface-variant">
+                          ₹
+                        </span>
                         <input
-                          id="onb-rate"
+                          id="onb-bank"
                           type="number"
-                          value={loanRate}
-                          onChange={(e) => setLoanRate(e.target.value)}
-                          className="w-full rounded-lg border border-[#E5E3DC] bg-white px-3 py-2 text-sm font-mono-num"
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="onb-ten" className="block text-xs font-medium text-[#17211C] mb-1">
-                          Tenure (Months)
-                        </label>
-                        <input
-                          id="onb-ten"
-                          type="number"
-                          value={loanTenure}
-                          onChange={(e) => setLoanTenure(e.target.value)}
-                          className="w-full rounded-lg border border-[#E5E3DC] bg-white px-3 py-2 text-sm font-mono-num"
+                          min="0"
+                          step="1"
+                          value={openingBankRupees}
+                          onChange={(e) => setOpeningBankRupees(e.target.value)}
+                          className="w-full h-[52px] pl-9 pr-4 rounded-xl bg-surface-container-low text-base font-semibold tabular-nums text-on-surface focus:bg-surface-container-lowest focus:outline-none focus:ring-2 focus:ring-primary-container"
                         />
                       </div>
                     </div>
                   </div>
-                )}
 
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full min-h-[48px] rounded-xl bg-[#0F4C3A] text-white font-semibold text-sm hover:bg-[#0B3B2D] transition-colors"
-                >
-                  {busy ? 'Saving Loan...' : 'Continue to Privacy Preference'}
-                </button>
-              </form>
+                  <div>
+                    <label
+                      htmlFor="onb-date"
+                      className="block text-sm font-semibold text-on-surface mb-1.5"
+                    >
+                      Ledger start date
+                    </label>
+                    <input
+                      id="onb-date"
+                      type="date"
+                      required
+                      value={openingDate}
+                      onChange={(e) => setOpeningDate(e.target.value)}
+                      className="w-full h-[52px] px-4 rounded-xl bg-surface-container-low text-sm font-semibold tabular-nums text-on-surface focus:bg-surface-container-lowest focus:outline-none focus:ring-2 focus:ring-primary-container"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="w-full h-[52px] rounded-full bg-primary-container hover:bg-primary-deep text-on-primary font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-primary-container/25 transition-all"
+                  >
+                    <span>{busy ? 'Saving opening cash...' : 'Save opening cash & continue'}</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </form>
+              </div>
             )}
 
-            {step === 7 && (
-              <div className="space-y-5">
-                <p className="text-sm text-[#4A5550] leading-relaxed">
-                  Would you like to track personal or family drawings separately so they never warp
-                  your business profit? Household draws remain <strong>private by default</strong>{' '}
-                  and are excluded from lender consent summaries unless you explicitly opt in.
-                </p>
-
-                <label className="flex items-start gap-3 p-4 rounded-xl border border-[#E5E3DC] bg-[#FBFBF9] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={householdOptIn}
-                    onChange={(e) => setHouseholdOptIn(e.target.checked)}
-                    className="mt-1 w-4 h-4 accent-[#0F4C3A]"
-                  />
+            {/* STEP 5: LOANS & HOUSEHOLD PRIVACY (Matches S2 Step 5 Mobile & Desktop) */}
+            {step === 5 && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                {/* LEFT COLUMN: Loans & EMI Configuration (7 cols) */}
+                <div className="lg:col-span-7 flex flex-col gap-5">
                   <div>
-                    <span className="font-semibold text-sm text-[#17211C] block">
-                      Enable Private Household Withdrawal Firewall
+                    <h1 className="font-display text-2xl sm:text-[28px] font-extrabold text-on-surface tracking-tight">
+                      Loans and personal expenses
+                    </h1>
+                    <p className="text-sm text-on-surface-variant mt-1">
+                      Keep your business cash clear of loan penalties, chit funds, and daily home
+                      spending.
+                    </p>
+                  </div>
+
+                  <div className="bg-surface-container-lowest border border-outline-border rounded-[20px] p-5 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)] flex flex-col gap-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-status-confirmed-bg text-status-confirmed-text flex items-center justify-center shrink-0">
+                          <CalendarClock className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <h2 className="font-display text-base font-bold text-on-surface">
+                            Active loan or EMI?
+                          </h2>
+                          <p className="text-xs text-on-surface-variant">
+                            Reserve cash smoothly before upcoming installment due dates
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={wantsExistingLoan}
+                        aria-label="Toggle active loan entry"
+                        onClick={() => setWantsExistingLoan((v) => !v)}
+                        className={`w-12 h-7 rounded-full p-0.5 transition-colors flex items-center shrink-0 ${
+                          wantsExistingLoan
+                            ? 'bg-primary-container justify-end'
+                            : 'bg-outline-variant justify-start'
+                        }`}
+                      >
+                        <span className="w-6 h-6 rounded-full bg-white shadow-sm flex items-center justify-center">
+                          {wantsExistingLoan && <Check className="w-3.5 h-3.5 text-primary-container" />}
+                        </span>
+                      </button>
+                    </div>
+
+                    <div
+                      className={`flex flex-col gap-3.5 transition-opacity ${
+                        wantsExistingLoan ? 'opacity-100' : 'opacity-45 pointer-events-none'
+                      }`}
+                    >
+                      {/* Live Loan Preview Card */}
+                      <div className="bg-surface rounded-2xl p-4 border border-outline-border/70 flex flex-col gap-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-10 h-10 rounded-xl bg-surface-container-lowest border border-outline-border flex items-center justify-center text-primary shrink-0">
+                              <Landmark className="w-5 h-5" />
+                            </div>
+                            <div>
+                              <span className="font-display text-sm font-bold text-on-surface block">
+                                {loanLender || 'Active Business Loan'}
+                              </span>
+                              <span className="text-xs text-on-surface-variant">
+                                Working capital facility
+                              </span>
+                            </div>
+                          </div>
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-status-confirmed-bg text-status-confirmed-text text-xs font-semibold">
+                            <span className="w-1.5 h-1.5 rounded-full bg-primary-container" />
+                            Monthly
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div>
+                            <label
+                              htmlFor="onb-lender"
+                              className="block text-[11px] font-semibold text-on-surface-variant mb-1"
+                            >
+                              Lender name
+                            </label>
+                            <input
+                              id="onb-lender"
+                              type="text"
+                              value={loanLender}
+                              onChange={(e) => setLoanLender(e.target.value)}
+                              className="w-full h-10 px-3 rounded-lg bg-surface-container-lowest border border-outline-border text-xs font-semibold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary-container"
+                            />
+                          </div>
+                          <div>
+                            <label
+                              htmlFor="onb-amt"
+                              className="block text-[11px] font-semibold text-on-surface-variant mb-1"
+                            >
+                              Principal (₹)
+                            </label>
+                            <input
+                              id="onb-amt"
+                              type="number"
+                              min="100"
+                              value={loanPrincipal}
+                              onChange={(e) => setLoanPrincipal(e.target.value)}
+                              className="w-full h-10 px-3 rounded-lg bg-surface-container-lowest border border-outline-border text-xs font-semibold tabular-nums text-on-surface focus:outline-none focus:ring-2 focus:ring-primary-container"
+                            />
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label
+                                htmlFor="onb-rate"
+                                className="block text-[11px] font-semibold text-on-surface-variant mb-1"
+                              >
+                                APR %
+                              </label>
+                              <input
+                                id="onb-rate"
+                                type="number"
+                                min="0"
+                                value={loanRate}
+                                onChange={(e) => setLoanRate(e.target.value)}
+                                className="w-full h-10 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-border text-xs font-semibold tabular-nums text-on-surface"
+                              />
+                            </div>
+                            <div>
+                              <label
+                                htmlFor="onb-ten"
+                                className="block text-[11px] font-semibold text-on-surface-variant mb-1"
+                              >
+                                Months
+                              </label>
+                              <input
+                                id="onb-ten"
+                                type="number"
+                                min="1"
+                                value={loanTenure}
+                                onChange={(e) => setLoanTenure(e.target.value)}
+                                className="w-full h-10 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-border text-xs font-semibold tabular-nums text-on-surface"
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div className="bg-surface-container-lowest rounded-xl p-3 border border-outline-border/60">
+                            <span className="text-[11px] text-on-surface-variant block">
+                              Estimated Monthly EMI
+                            </span>
+                            <span className="text-base font-bold tabular-nums text-on-surface">
+                              ₹{estimatedMonthlyEmi.toLocaleString('en-IN')}
+                            </span>
+                          </div>
+                          <div className="bg-surface-container-lowest rounded-xl p-3 border border-outline-border/60">
+                            <span className="text-[11px] text-on-surface-variant block">
+                              Smooth Daily Reserve
+                            </span>
+                            <span className="text-base font-bold tabular-nums text-primary-container">
+                              ₹{dailyReserveEstimate.toLocaleString('en-IN')}/day
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 bg-status-confirmed-bg text-status-confirmed-text px-3 py-2 rounded-xl text-xs">
+                          <PlusCircle className="w-4 h-4 shrink-0" />
+                          <span>
+                            Samriddhi will remind you 7 days prior and track repayments as a
+                            liability—never inflating shop income.
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Primary Action Buttons */}
+                  <div className="flex flex-col sm:flex-row items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleCompleteSetup(false)}
+                      className="w-full sm:flex-1 h-[52px] rounded-full bg-primary-container hover:bg-primary-deep text-on-primary font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-primary-container/25 transition-all disabled:opacity-60"
+                    >
+                      <span>
+                        {busy ? 'Activating workspace...' : 'Complete setup & open dashboard'}
+                      </span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleCompleteSetup(true)}
+                      className="text-xs font-semibold text-on-surface-variant hover:text-on-surface py-2.5 px-4 rounded-full hover:bg-surface-container-low transition-colors"
+                    >
+                      Skip loan, open dashboard
+                    </button>
+                  </div>
+                </div>
+
+                {/* RIGHT COLUMN: 100% Private By Default & Data Sharing Matrix (5 cols) */}
+                <div className="lg:col-span-5 bg-surface-container-lowest border border-outline-border rounded-[20px] p-5 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)] flex flex-col gap-4">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-tertiary-fixed text-on-tertiary-fixed text-xs font-semibold tracking-wide">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      100% PRIVATE BY DEFAULT
                     </span>
-                    <span className="text-xs text-[#5A655E]">
-                      Log groceries, medical, and school fees separately from shop expenses. Hidden
-                      from lenders by default.
+                    <span className="w-8 h-8 rounded-full bg-secondary-fixed text-secondary flex items-center justify-center">
+                      <Lock className="w-4 h-4" />
                     </span>
                   </div>
-                </label>
 
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleActivateDashboard()}
-                  className="w-full min-h-[48px] rounded-xl bg-[#0F4C3A] text-white font-semibold text-sm hover:bg-[#0B3B2D] transition-colors flex items-center justify-center gap-2"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>{busy ? 'Activating Workspace...' : 'Activate V0 Dashboard'}</span>
-                </button>
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-on-surface">
+                      Track household withdrawals
+                    </h2>
+                    <p className="text-xs text-on-surface-variant leading-relaxed mt-1">
+                      Money taken home for kitchen, school fees, or medicine is isolated separately
+                      so your real store cashflow isn&rsquo;t confused with business expenses.
+                    </p>
+                  </div>
+
+                  <div className="p-3.5 bg-surface-container-low rounded-xl flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <EyeOff className="w-4 h-4 text-secondary shrink-0" />
+                      <span className="text-xs font-semibold text-on-surface leading-snug">
+                        Keep household spending strictly hidden from lenders
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={householdOptIn}
+                      aria-label="Toggle household privacy tracking"
+                      onClick={() => setHouseholdOptIn((v) => !v)}
+                      className={`w-12 h-7 rounded-full p-0.5 transition-colors flex items-center shrink-0 ${
+                        householdOptIn
+                          ? 'bg-secondary justify-end'
+                          : 'bg-outline-variant justify-start'
+                      }`}
+                    >
+                      <span className="w-6 h-6 rounded-full bg-white shadow-sm flex items-center justify-center">
+                        {householdOptIn && <Check className="w-3.5 h-3.5 text-secondary" />}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Midnight Sapphire Privacy Promise Box */}
+                  <div className="relative overflow-hidden rounded-xl bg-midnight-surface p-4 text-midnight-text-primary shadow-md">
+                    <div className="pointer-events-none absolute -top-10 -right-10 w-32 h-32 rounded-full bg-primary-container/30 blur-2xl" />
+                    <div className="pointer-events-none absolute -bottom-10 -left-10 w-32 h-32 rounded-full bg-secondary/25 blur-2xl" />
+                    <div className="relative z-10 space-y-1">
+                      <div className="flex items-center gap-1.5">
+                        <Shield className="w-4 h-4 text-tertiary-soft" />
+                        <span className="font-display text-sm font-bold">Our Privacy Promise</span>
+                      </div>
+                      <p className="text-xs text-midnight-text-variant leading-relaxed">
+                        Lending partners will never see household withdrawals, private savings, or
+                        home expenses—even when you grant full consent to share business cashflow.
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Data Sharing Matrix */}
+                  <div className="space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant pb-1">
+                      <span>Ledger Stream</span>
+                      <span>Lender Scope</span>
+                    </div>
+                    <div className="flex items-center justify-between py-2 px-3 rounded-lg bg-surface">
+                      <span className="inline-flex items-center gap-1.5 text-on-surface">
+                        <ReceiptText className="w-3.5 h-3.5 text-primary" />
+                        Daily Cash &amp; UPI Sales
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-status-confirmed-bg text-status-confirmed-text font-semibold">
+                        With consent
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between py-2 px-3 rounded-lg bg-surface">
+                      <span className="inline-flex items-center gap-1.5 text-on-surface">
+                        <FileText className="w-3.5 h-3.5 text-primary" />
+                        Inventory Invoices
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-status-confirmed-bg text-status-confirmed-text font-semibold">
+                        With consent
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between py-2 px-3 rounded-lg bg-status-reported-bg">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-on-surface">
+                        <Lock className="w-3.5 h-3.5 text-status-reported-text" />
+                        Household Withdrawals
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-tertiary-fixed text-on-tertiary-fixed font-semibold">
+                        Strictly Private
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between py-2 px-3 rounded-lg bg-status-reported-bg">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-on-surface">
+                        <PiggyBank className="w-3.5 h-3.5 text-status-reported-text" />
+                        Personal Savings &amp; FD
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-tertiary-fixed text-on-tertiary-fixed font-semibold">
+                        Never Shared
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="pt-1 flex items-center gap-1.5 text-[11px] text-on-surface-variant">
+                    <Scale className="w-3.5 h-3.5 text-primary shrink-0" />
+                    <span>Digital Personal Data Protection Act, 2023 Compliant</span>
+                  </div>
+                </div>
               </div>
             )}
           </div>
