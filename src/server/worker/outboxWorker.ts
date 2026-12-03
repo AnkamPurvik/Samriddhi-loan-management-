@@ -139,12 +139,18 @@ export async function recomputeBusinessIntelligence(
     .orderBy(desc(cashPlans.updatedAt))
     .limit(1);
 
+  // Fetch DISBURSED loans and their open contractual repayment schedules inside the window
+  const bizLoans = await db
+    .select()
+    .from(loans)
+    .where(and(eq(loans.businessId, businessId), eq(loans.status, 'DISBURSED')));
+
   const windowStart = activePlan?.startDate || todayStr;
   const defaultWindowEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
     .toISOString()
     .slice(0, 10);
   const windowEnd = activePlan?.endDate || defaultWindowEnd;
-  const reserveFloorPaise = activePlan?.reserveFloorPaise ?? 300000; // ₹3,000 default floor
+  const reserveFloorPaise = activePlan ? activePlan.reserveFloorPaise : bizLoans.length > 0 ? 300000 : 0;
 
   const planLinesRows = activePlan
     ? await db
@@ -153,12 +159,6 @@ export async function recomputeBusinessIntelligence(
         .where(eq(cashPlanLines.planId, activePlan.id))
         .orderBy(asc(cashPlanLines.lineDate))
     : [];
-
-  // Fetch DISBURSED loans and their open contractual repayment schedules inside the window
-  const bizLoans = await db
-    .select()
-    .from(loans)
-    .where(and(eq(loans.businessId, businessId), eq(loans.status, 'DISBURSED')));
 
   let contractualRepaymentsDuePaise = 0;
   let nextDueDate: string | undefined;
@@ -410,8 +410,22 @@ export async function processOutboxBatchOnce(): Promise<{ processed: number; fai
   return { processed, failed };
 }
 
+export async function triggerOutboxProcessing(): Promise<void> {
+  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    try {
+      await processOutboxBatchOnce();
+    } catch (err) {
+      console.error('Serverless outbox flush error:', err);
+    }
+    return;
+  }
+  setImmediate(() => {
+    void processOutboxBatchOnce();
+  });
+}
+
 export function startOutboxWorker(intervalMs = 8000) {
-  if (workerTimer) return;
+  if (workerTimer || process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) return;
   // Delay first tick so server boots cleanly without eager DB probes at module import time
   workerTimer = setInterval(() => {
     void processOutboxBatchOnce();

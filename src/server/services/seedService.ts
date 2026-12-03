@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { db } from '../../db/index.ts';
+import { db, ensureDatabaseReady } from '../../db/index.ts';
 import {
   users,
   vendors,
@@ -72,6 +72,7 @@ function daysFromNow(days: number): string {
 }
 
 export async function ensureDemoDataSeeded(): Promise<{ seeded: boolean }> {
+  await ensureDatabaseReady();
   const existingDemoUser = await db
     .select()
     .from(users)
@@ -88,6 +89,7 @@ export async function ensureDemoDataSeeded(): Promise<{ seeded: boolean }> {
 }
 
 export async function resetDemoData(): Promise<void> {
+  await ensureDatabaseReady();
   // Delete only isDemo records (cascade cleans up dependent demo rows cleanly while preserving real user accounts)
   await db.delete(users).where(eq(users.isDemo, true));
   await db.delete(institutions).where(eq(institutions.isDemo, true));
@@ -645,7 +647,7 @@ async function seedDemoDataInternal(): Promise<void> {
     })
     .returning();
 
-  const savedDoc = savePrivateObject({
+  const savedDoc = await savePrivateObject({
     folder: 'loan-documents',
     fileName: 'ananya-shop-license-2026.txt',
     contentBuffer: Buffer.from(
@@ -1458,7 +1460,7 @@ async function ensureExpandedLenderCohortSeeded(): Promise<void> {
         })
         .returning();
 
-      const vaultFile = savePrivateObject({
+      const vaultFile = await savePrivateObject({
         folder: 'loan-documents',
         fileName: spec.application.docName,
         contentBuffer: Buffer.from(

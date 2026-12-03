@@ -40,8 +40,9 @@ import {
   generateSignedDownloadUrl,
   verifySignedDownloadParams,
 } from '../services/privateVault.ts';
-import { processOutboxBatchOnce } from '../worker/outboxWorker.ts';
+import { triggerOutboxProcessing } from '../worker/outboxWorker.ts';
 import { serverResponseCache } from '../services/responseCache.ts';
+import { ensureDemoDataSeeded } from '../services/seedService.ts';
 
 export const loansAndPaymentsRouter = Router();
 
@@ -56,10 +57,18 @@ loansAndPaymentsRouter.get('/institutions/public', requireAuth, async (_req, res
       return res.json(cached);
     }
 
-    const [instRows, productRows] = await Promise.all([
+    let [instRows, productRows] = await Promise.all([
       db.select().from(institutions).where(eq(institutions.status, 'ACTIVE')),
       db.select().from(loanProducts).where(eq(loanProducts.isActive, true)),
     ]);
+
+    if (instRows.length === 0) {
+      await ensureDemoDataSeeded();
+      [instRows, productRows] = await Promise.all([
+        db.select().from(institutions).where(eq(institutions.status, 'ACTIVE')),
+        db.select().from(loanProducts).where(eq(loanProducts.isActive, true)),
+      ]);
+    }
 
     const payload = {
       institutions: instRows.map((inst) => ({
@@ -279,7 +288,7 @@ loansAndPaymentsRouter.post('/loans', requireAuth, async (req: AuthedRequest, re
       return loan;
     });
 
-    setImmediate(() => void processOutboxBatchOnce());
+    await triggerOutboxProcessing();
     return res.status(201).json({ loan: createdLoan, termsSnapshot, schedule });
   } catch (err) {
     console.error('POST /loans error:', err);
@@ -456,10 +465,11 @@ loansAndPaymentsRouter.post(
         return res.status(413).json({ error: 'Document exceeds 2MB size limit.' });
       }
 
-      const saved = savePrivateObject({
+      const saved = await savePrivateObject({
         folder: 'loan-documents',
         fileName: parsed.data.fileName,
         contentBuffer: buf,
+        contentType: parsed.data.mimeType,
       });
 
       const [docRow] = await db
@@ -517,7 +527,7 @@ loansAndPaymentsRouter.get('/vault/signed-url', requireAuth, async (req: AuthedR
       return res.status(403).json({ error: 'Forbidden: No access to this private document.' });
     }
 
-    const signed = generateSignedDownloadUrl({
+    const signed = await generateSignedDownloadUrl({
       privateObjectKey: docRow.privateObjectKey,
       actorUserId: req.authUser!.id,
       mimeType: docRow.mimeType,
@@ -541,11 +551,11 @@ loansAndPaymentsRouter.get('/vault/download', async (req, res) => {
     const name = String(req.query.name || 'download');
     const sig = String(req.query.sig || '');
 
-    if (!verifySignedDownloadParams({ key, uid, exp, mime, name, sig })) {
+    if (!(await verifySignedDownloadParams({ key, uid, exp, mime, name, sig }))) {
       return res.status(403).json({ error: 'Signed download URL is invalid or has expired.' });
     }
 
-    const fileBuf = readPrivateObject(key);
+    const fileBuf = await readPrivateObject(key);
     res.setHeader('Content-Type', mime);
     res.setHeader('Content-Disposition', `attachment; filename="${name.replace(/[^a-zA-Z0-9._-]/g, '_')}"`);
     res.setHeader('Cache-Control', 'no-store');
@@ -880,7 +890,7 @@ loansAndPaymentsRouter.post(
       } else {
         serverResponseCache.invalidateTag('lender:all');
       }
-      setImmediate(() => void processOutboxBatchOnce());
+      await triggerOutboxProcessing();
       return res.json({ outcome: match.outcome, reason: match.reason, payment: updated, match });
     } catch (err) {
       console.error('POST /payments/provider-callback error:', err);

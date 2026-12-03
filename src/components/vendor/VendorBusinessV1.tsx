@@ -96,7 +96,7 @@ const CATEGORY_SUGGESTIONS: Record<string, string[]> = {
 };
 
 export const VendorBusinessV1: React.FC = () => {
-  const { route, activeBusinessId, activeBusiness, vendor, dataRevision, bumpDataRevision } =
+  const { route, navigate, activeBusinessId, activeBusiness, vendor, dataRevision, bumpDataRevision } =
     usePlatform();
   const [view, setView] = useState<CashbookView>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
@@ -111,6 +111,18 @@ export const VendorBusinessV1: React.FC = () => {
   const [showAddModal, setShowAddModal] = useState(
     () => new URLSearchParams(window.location.search).get('action') === 'add'
   );
+  const [showBatchSheet, setShowBatchSheet] = useState(false);
+  const [batchUpiSales, setBatchUpiSales] = useState('');
+  const [batchCashSales, setBatchCashSales] = useState('');
+  const [batchStockSpend, setBatchStockSpend] = useState('');
+  const [batchSaving, setBatchSaving] = useState(false);
+
+  const closeAddModal = () => {
+    setShowAddModal(false);
+    if (window.location.search.includes('action=add')) {
+      navigate('/app/business');
+    }
+  };
 
   useEffect(() => {
     const queryStr = route.includes('?') ? route.slice(route.indexOf('?')) : window.location.search;
@@ -228,7 +240,7 @@ export const VendorBusinessV1: React.FC = () => {
             entryType === 'INCOME' && paymentMode === 'CREDIT' ? creditExpectedDate : undefined,
         },
       });
-      setShowAddModal(false);
+      closeAddModal();
       setFeedback({
         tone: 'ok',
         text: 'Entry saved to PostgreSQL ledger and queued for forecast recalculation.',
@@ -514,6 +526,14 @@ export const VendorBusinessV1: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
+            onClick={() => setShowBatchSheet((p) => !p)}
+            className="min-h-[44px] px-4 py-2.5 rounded-full bg-surface-container-lowest border border-outline-border hover:bg-surface-container-low text-on-surface text-xs sm:text-sm font-semibold inline-flex items-center gap-2 shadow-xs transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4 text-secondary" />
+            <span>{showBatchSheet ? 'Hide Batch Sheet' : 'Fast Daily Sheet'}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setView('DAILY_CLOSE')}
             className="min-h-[44px] px-4 py-2.5 rounded-full bg-surface-container-lowest border border-outline-border hover:bg-surface-container-low text-on-surface text-xs sm:text-sm font-semibold inline-flex items-center gap-2 shadow-xs transition-colors whitespace-nowrap"
           >
@@ -530,6 +550,134 @@ export const VendorBusinessV1: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {showBatchSheet && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!activeBusinessId) return;
+            const upi = Number(batchUpiSales) || 0;
+            const cash = Number(batchCashSales) || 0;
+            const stock = Number(batchStockSpend) || 0;
+            if (upi <= 0 && cash <= 0 && stock <= 0) {
+              setFeedback({ tone: 'err', text: 'Enter at least one non-zero counter total.' });
+              return;
+            }
+            setBatchSaving(true);
+            const today = new Date().toISOString().slice(0, 10);
+            try {
+              const ops: Promise<unknown>[] = [];
+              if (upi > 0) {
+                ops.push(
+                  apiRequest(`/businesses/${activeBusinessId}/transactions`, {
+                    method: 'POST',
+                    body: {
+                      entryDate: today,
+                      type: 'INCOME',
+                      paymentMode: 'UPI',
+                      categoryName: 'Retail Counter Sales',
+                      description: 'Daily Batch — UPI Counter Sales',
+                      amountRupees: upi,
+                    },
+                  })
+                );
+              }
+              if (cash > 0) {
+                ops.push(
+                  apiRequest(`/businesses/${activeBusinessId}/transactions`, {
+                    method: 'POST',
+                    body: {
+                      entryDate: today,
+                      type: 'INCOME',
+                      paymentMode: 'CASH',
+                      categoryName: 'Retail Counter Sales',
+                      description: 'Daily Batch — Cash Counter Sales',
+                      amountRupees: cash,
+                    },
+                  })
+                );
+              }
+              if (stock > 0) {
+                ops.push(
+                  apiRequest(`/businesses/${activeBusinessId}/transactions`, {
+                    method: 'POST',
+                    body: {
+                      entryDate: today,
+                      type: 'BUSINESS_EXPENSE',
+                      paymentMode: 'CASH',
+                      categoryName: 'Stock / Raw Materials',
+                      description: 'Daily Batch — Stock & Wholesale Spend',
+                      amountRupees: stock,
+                    },
+                  })
+                );
+              }
+              await Promise.all(ops);
+              setBatchUpiSales('');
+              setBatchCashSales('');
+              setBatchStockSpend('');
+              setShowBatchSheet(false);
+              setFeedback({ tone: 'ok', text: 'Daily counter batch entries posted to cashbook.' });
+              bumpDataRevision();
+            } catch (err) {
+              setFeedback({
+                tone: 'err',
+                text: err instanceof Error ? err.message : 'Batch post failed.',
+              });
+            } finally {
+              setBatchSaving(false);
+            }
+          }}
+          className="rounded-2xl bg-midnight-surface text-midnight-text-primary p-5 shadow-lg grid grid-cols-1 md:grid-cols-4 gap-3 items-end"
+        >
+          <div>
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-midnight-text-variant mb-1">
+              UPI Counter Sales (₹)
+            </label>
+            <input
+              type="number"
+              min={0}
+              value={batchUpiSales}
+              onChange={(e) => setBatchUpiSales(e.target.value)}
+              placeholder="0"
+              className="w-full h-10 rounded-xl bg-midnight-container border border-midnight-border px-3 text-sm tabular-nums text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-midnight-text-variant mb-1">
+              Cash Counter Sales (₹)
+            </label>
+            <input
+              type="number"
+              min={0}
+              value={batchCashSales}
+              onChange={(e) => setBatchCashSales(e.target.value)}
+              placeholder="0"
+              className="w-full h-10 rounded-xl bg-midnight-container border border-midnight-border px-3 text-sm tabular-nums text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-midnight-text-variant mb-1">
+              Stock / Supply Spend (₹)
+            </label>
+            <input
+              type="number"
+              min={0}
+              value={batchStockSpend}
+              onChange={(e) => setBatchStockSpend(e.target.value)}
+              placeholder="0"
+              className="w-full h-10 rounded-xl bg-midnight-container border border-midnight-border px-3 text-sm tabular-nums text-white"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={batchSaving}
+            className="h-10 rounded-full bg-primary-container hover:bg-primary-deep text-on-primary text-xs font-semibold px-4"
+          >
+            {batchSaving ? 'Posting Batch...' : 'Post Today\u2019s Totals'}
+          </button>
+        </form>
+      )}
 
       {/* Inline Feedback Banner */}
       {feedback && (
@@ -1380,7 +1528,7 @@ export const VendorBusinessV1: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setShowAddModal(false)}
+                onClick={closeAddModal}
                 className="p-2 rounded-full text-outline hover:text-on-surface hover:bg-surface"
                 aria-label="Close Add Entry modal"
               >
@@ -1455,6 +1603,18 @@ export const VendorBusinessV1: React.FC = () => {
                       placeholder="e.g., 1250"
                       className="w-full min-h-[44px] px-3 py-2 text-sm tabular-nums bg-surface-container-lowest border border-outline-border rounded-xl focus:outline-none focus:border-primary-container"
                     />
+                    <div className="flex flex-wrap gap-1.5 mt-1.5">
+                      {[100, 500, 1000, 5000].map((chip) => (
+                        <button
+                          key={chip}
+                          type="button"
+                          onClick={() => setAmountRupees(String((Number(amountRupees) || 0) + chip))}
+                          className="px-2 py-0.5 rounded-full bg-surface-container-low hover:bg-primary-fixed/40 text-[11px] font-semibold tabular-nums text-primary-container"
+                        >
+                          +₹{chip.toLocaleString('en-IN')}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-on-surface-variant mb-1">

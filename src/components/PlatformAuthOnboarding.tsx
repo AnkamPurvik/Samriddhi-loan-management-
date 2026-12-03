@@ -39,7 +39,7 @@ import { apiRequest } from '../lib/apiClient';
 import { ensureDevanagariFontLoaded } from '../utils/loadHindiFont';
 
 interface PlatformAuthOnboardingProps {
-  initialMode: 'login' | 'signup' | 'onboarding';
+  initialMode: 'login' | 'signup' | 'onboarding' | 'admin-login';
 }
 
 const WEEK_DAYS = [
@@ -68,16 +68,21 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
     navigate,
     loginWithDemoRole,
     loginWithGoogle,
+    loginWithAdminKey,
     applyAuthSession,
     refreshSession,
   } = usePlatform();
 
-  const [mode, setMode] = useState<'auth' | 'wizard'>(
-    initialMode === 'onboarding' || initialMode === 'signup' ? 'wizard' : 'auth'
+  const [mode, setMode] = useState<'auth' | 'wizard' | 'admin-login'>(
+    initialMode === 'onboarding' || initialMode === 'signup'
+      ? 'wizard'
+      : initialMode === 'admin-login'
+        ? 'admin-login'
+        : 'auth'
   );
-  const [selectedRole, setSelectedRole] = useState<'VENDOR' | 'LENDER_OFFICER' | 'PLATFORM_ADMIN'>(
-    'VENDOR'
-  );
+  const [selectedRole, setSelectedRole] = useState<'VENDOR' | 'LENDER_OFFICER'>('VENDOR');
+  const [adminEmail, setAdminEmail] = useState('');
+  const [adminAccessKey, setAdminAccessKey] = useState('');
   const [lang, setLang] = useState<'en' | 'hi'>(() =>
     typeof document !== 'undefined' && document.documentElement.dataset.lang === 'hi' ? 'hi' : 'en'
   );
@@ -98,8 +103,8 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Step 1: Mobile + OTP
-  const [mobile, setMobile] = useState('98765 43210');
+  // Step 1: Mobile + OTP (clean-slate: zero dummy values prefilled)
+  const [mobile, setMobile] = useState('');
   const [otpRequested, setOtpRequested] = useState(false);
   const [simulatedOtp, setSimulatedOtp] = useState<string | null>(null);
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
@@ -114,13 +119,13 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
   const [largeText, setLargeText] = useState(false);
   const [highContrast, setHighContrast] = useState(false);
 
-  // Step 3: Business & Operating Days
+  // Step 3: Business & Operating Days (clean-slate)
   const [createdBusinessId, setCreatedBusinessId] = useState<string | null>(
     businesses[0]?.id || null
   );
-  const [businessName, setBusinessName] = useState('Sharma Kirana & General Store');
+  const [businessName, setBusinessName] = useState('');
   const [businessType, setBusinessType] = useState<string>(BUSINESS_CATEGORIES[0].label);
-  const [location, setLocation] = useState('Jaipur, Rajasthan');
+  const [location, setLocation] = useState('');
   const [operatingDays, setOperatingDays] = useState<string[]>([
     'Mon',
     'Tue',
@@ -130,21 +135,27 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
     'Sat',
   ]);
 
-  // Step 4: Opening Cash
-  const [openingCashRupees, setOpeningCashRupees] = useState('12000');
-  const [openingBankRupees, setOpeningBankRupees] = useState('8500');
+  // Step 4: Opening Cash (clean-slate: defaults to ₹0 if left blank)
+  const [openingCashRupees, setOpeningCashRupees] = useState('');
+  const [openingBankRupees, setOpeningBankRupees] = useState('');
   const [openingDate, setOpeningDate] = useState(() => new Date().toISOString().slice(0, 10));
 
-  // Step 5: Loans & Household Privacy
-  const [wantsExistingLoan, setWantsExistingLoan] = useState<boolean>(true);
-  const [loanLender, setLoanLender] = useState('HDFC Vyapar Loan');
-  const [loanPrincipal, setLoanPrincipal] = useState('150000');
-  const [loanRate, setLoanRate] = useState('18');
-  const [loanTenure, setLoanTenure] = useState('6');
-  const [householdOptIn, setHouseholdOptIn] = useState<boolean>(true);
+  // Step 5: Loans & Household Privacy (clean-slate: no fake prefilled loan)
+  const [wantsExistingLoan, setWantsExistingLoan] = useState<boolean>(false);
+  const [loanLender, setLoanLender] = useState('');
+  const [loanPrincipal, setLoanPrincipal] = useState('');
+  const [loanRate, setLoanRate] = useState('');
+  const [loanTenure, setLoanTenure] = useState('');
+  const [householdOptIn, setHouseholdOptIn] = useState<boolean>(false);
 
   useEffect(() => {
-    setMode(initialMode === 'onboarding' || initialMode === 'signup' ? 'wizard' : 'auth');
+    setMode(
+      initialMode === 'onboarding' || initialMode === 'signup'
+        ? 'wizard'
+        : initialMode === 'admin-login'
+          ? 'admin-login'
+          : 'auth'
+    );
     if (initialMode === 'onboarding' && user) {
       setStep(businesses.length > 0 ? 4 : 2);
     } else if (initialMode === 'signup') {
@@ -323,8 +334,8 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
   const handleSaveOpeningCash = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    const cashVal = Number(openingCashRupees);
-    const bankVal = Number(openingBankRupees || '0');
+    const cashVal = openingCashRupees.trim() === '' ? 0 : Number(openingCashRupees);
+    const bankVal = openingBankRupees.trim() === '' ? 0 : Number(openingBankRupees);
     if (!Number.isFinite(cashVal) || cashVal < 0 || !Number.isFinite(bankVal) || bankVal < 0) {
       setErrorMsg('Opening cash and bank balances must be ₹0 or greater.');
       return;
@@ -505,7 +516,132 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
 
       {/* Main Content */}
       <main className="flex-1 w-full max-w-[1080px] mx-auto px-4 sm:px-6 pt-24 pb-14 flex flex-col justify-center">
-        {mode === 'auth' ? (
+        {mode === 'admin-login' ? (
+          /* AUTHORIZED PLATFORM ADMIN ACCESS PORTAL */
+          <div className="max-w-xl mx-auto bg-surface-container-lowest border border-outline-border rounded-[24px] p-6 sm:p-8 shadow-sm space-y-6">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-midnight-surface text-tertiary-soft text-xs font-semibold mb-3">
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>Restricted Access · Authorized Admins Only</span>
+                </div>
+                <h1 className="font-display text-2xl font-extrabold text-on-surface tracking-tight">
+                  Platform Admin Console Sign-In
+                </h1>
+                <p className="text-sm text-on-surface-variant mt-1.5 leading-relaxed">
+                  Platform governance access is restricted strictly to allowlisted administrators or
+                  verified server passkey holders. Unlisted accounts are denied and logged.
+                </p>
+              </div>
+            </div>
+
+            {errorMsg && (
+              <div
+                role="alert"
+                className="rounded-xl bg-status-shortfall-bg border border-error-crimson/20 px-4 py-3 text-sm text-status-shortfall-text"
+              >
+                {errorMsg}
+              </div>
+            )}
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setErrorMsg(null);
+                setBusy(true);
+                try {
+                  await loginWithAdminKey(adminEmail.trim(), adminAccessKey);
+                } catch (err) {
+                  setErrorMsg(err instanceof Error ? err.message : 'Admin authentication failed.');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="space-y-4"
+            >
+              <div>
+                <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                  Authorized Administrator Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={adminEmail}
+                  onChange={(e) => setAdminEmail(e.target.value)}
+                  placeholder="admin@organization.com"
+                  className="w-full h-11 rounded-xl border border-outline-border bg-surface-container-low px-3.5 text-sm text-on-surface focus:outline-none focus:border-primary-container"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                  Server Admin Access Key
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={adminAccessKey}
+                  onChange={(e) => setAdminAccessKey(e.target.value)}
+                  placeholder="Enter configured ADMIN_ACCESS_KEY"
+                  className="w-full h-11 rounded-xl border border-outline-border bg-surface-container-low px-3.5 text-sm text-on-surface focus:outline-none focus:border-primary-container"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full h-12 rounded-full bg-midnight-surface hover:bg-midnight-container text-midnight-text-primary font-semibold text-sm px-5 transition-all flex items-center justify-center gap-2"
+              >
+                <KeyRound className="w-4 h-4 text-tertiary-soft" />
+                <span>{busy ? 'Verifying Credentials...' : 'Verify Admin Access Key'}</span>
+              </button>
+            </form>
+
+            <div className="relative py-1 flex items-center">
+              <div className="flex-1 border-t border-outline-border" />
+              <span className="px-3 text-xs text-on-surface-variant">or allowlisted Google SSO</span>
+              <div className="flex-1 border-t border-outline-border" />
+            </div>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setErrorMsg(null);
+                setBusy(true);
+                try {
+                  await loginWithGoogle('PLATFORM_ADMIN');
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
+                  setErrorMsg(
+                    msg.includes('unauthorized-domain')
+                      ? `Firebase rejected this domain (${window.location.hostname}). Add this domain in Firebase Console -> Authentication -> Settings -> Authorized domains.`
+                      : msg
+                  );
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="w-full h-11 rounded-full border border-outline-border bg-surface-container-lowest hover:bg-surface-container-low text-on-surface font-semibold text-sm px-5 transition-colors flex items-center justify-center gap-2"
+            >
+              <ShieldCheck className="w-4 h-4 text-primary-container" />
+              <span>Sign in with Authorized Google Account</span>
+            </button>
+
+            <div className="pt-3 border-t border-outline-border/70 flex items-center justify-between text-xs text-on-surface-variant">
+              <button
+                type="button"
+                onClick={() => navigate('/login')}
+                className="text-primary-container font-semibold hover:underline"
+              >
+                ← Back to Vendor / Lender Sign-In
+              </button>
+              <span className="inline-flex items-center gap-1">
+                <Lock className="w-3.5 h-3.5" /> Audit Logged
+              </span>
+            </div>
+          </div>
+        ) : mode === 'auth' ? (
           /* SIGN-IN WORKSPACE (2-Col Cobalt Ledger Split) */
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
             <div className="lg:col-span-7 bg-surface-container-lowest border border-outline-border rounded-[24px] p-6 sm:p-8 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)] flex flex-col justify-between gap-6">
@@ -522,13 +658,12 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                   Mobile OTP onboarding wizard.
                 </p>
 
-                {/* Role Segmented Control */}
-                <div className="grid grid-cols-3 gap-1.5 p-1 bg-surface-container-low rounded-full mt-6">
+                {/* Role Segmented Control (Public Workspace Roles Only) */}
+                <div className="grid grid-cols-2 gap-1.5 p-1 bg-surface-container-low rounded-full mt-6">
                   {(
                     [
                       { id: 'VENDOR', label: 'Vendor PWA', icon: Store },
                       { id: 'LENDER_OFFICER', label: 'Lender Desk', icon: Landmark },
-                      { id: 'PLATFORM_ADMIN', label: 'Admin Console', icon: Shield },
                     ] as const
                   ).map((r) => {
                     const Icon = r.icon;
@@ -570,10 +705,14 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                       try {
                         await loginWithGoogle(selectedRole);
                       } catch (err) {
-                        setErrorMsg(
+                        const msg =
                           err instanceof Error
                             ? err.message
-                            : 'Google Sign-In popup closed or failed.'
+                            : 'Google Sign-In popup closed or failed.';
+                        setErrorMsg(
+                          msg.includes('unauthorized-domain')
+                            ? `Google Sign-In needs "${window.location.hostname}" added under Firebase Console -> Authentication -> Settings -> Authorized domains.`
+                            : msg
                         );
                       } finally {
                         setBusy(false);
@@ -583,7 +722,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                   >
                     <UserCheck className="w-4 h-4" />
                     <span>
-                      Continue with Google ({selectedRole.replace('_', ' ').toLowerCase()})
+                      Continue with Google ({selectedRole === 'VENDOR' ? 'Vendor' : 'Lender'})
                     </span>
                   </button>
 
@@ -610,9 +749,16 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                 </div>
               </div>
 
-              <p className="text-xs text-on-surface-variant pt-4 border-t border-outline-border/70">
-                Household withdrawals remain strictly private by default under DPDP Act 2023.
-              </p>
+              <div className="pt-4 border-t border-outline-border/70 flex flex-wrap items-center justify-between gap-2 text-xs text-on-surface-variant">
+                <span>Household withdrawals remain private by default (DPDP Act 2023).</span>
+                <button
+                  type="button"
+                  onClick={() => navigate('/admin/login')}
+                  className="text-primary-container font-semibold hover:underline"
+                >
+                  Authorized Admin Portal →
+                </button>
+              </div>
             </div>
 
             {/* Right: Midnight Sapphire Live PostgreSQL Sandbox Spotlight */}
@@ -659,11 +805,6 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                         role: 'LENDER_OFFICER',
                         title: 'Lender Workspace — Vikram Rathore',
                         desc: 'Sankalp MFI · Consent-Filtered Dossiers · Callback Simulator',
-                      },
-                      {
-                        role: 'PLATFORM_ADMIN',
-                        title: 'Platform Admin — Meera Iyer',
-                        desc: 'Institutions · Users & Roles · Audited Privileged Access',
                       },
                     ] as const
                   ).map((demo) => (
@@ -1473,7 +1614,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                           type="number"
                           min="0"
                           step="1"
-                          required
+                          placeholder="0"
                           value={openingCashRupees}
                           onChange={(e) => setOpeningCashRupees(e.target.value)}
                           className="w-full h-[52px] pl-9 pr-4 rounded-xl bg-surface-container-low text-base font-semibold tabular-nums text-on-surface focus:bg-surface-container-lowest focus:outline-none focus:ring-2 focus:ring-primary-container"
@@ -1496,6 +1637,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                           type="number"
                           min="0"
                           step="1"
+                          placeholder="0"
                           value={openingBankRupees}
                           onChange={(e) => setOpeningBankRupees(e.target.value)}
                           className="w-full h-[52px] pl-9 pr-4 rounded-xl bg-surface-container-low text-base font-semibold tabular-nums text-on-surface focus:bg-surface-container-lowest focus:outline-none focus:ring-2 focus:ring-primary-container"

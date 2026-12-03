@@ -1,77 +1,86 @@
-import crypto from 'crypto';
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { eq } from 'drizzle-orm';
+import { db, ensureDatabaseReady } from '../../db/index.ts';
+import { vaultObjects } from '../../db/schema.ts';
+import { getSigningSecret } from './runtimeSecrets.ts';
 
-let activeVaultRoot = path.resolve(process.cwd(), '.private-vault');
-const SIGNING_SECRET =
-  process.env.VAULT_SIGNING_SECRET || crypto.randomBytes(32).toString('hex');
-
-function ensureVaultDir(): string {
-  try {
-    if (!fs.existsSync(activeVaultRoot)) {
-      fs.mkdirSync(activeVaultRoot, { recursive: true, mode: 0o700 });
-    }
-    return activeVaultRoot;
-  } catch {
-    activeVaultRoot = path.join(os.tmpdir(), 'samriddhi-private-vault');
-    if (!fs.existsSync(activeVaultRoot)) {
-      fs.mkdirSync(activeVaultRoot, { recursive: true, mode: 0o700 });
-    }
-    return activeVaultRoot;
-  }
-}
-
-function resolveSafePath(objectKey: string): string {
-  const root = ensureVaultDir();
-  // Strip any leading slashes and normalize key
+function resolveLegacyVaultPath(objectKey: string): string | null {
   const sanitizedKey = objectKey.replace(/^\/+/, '').replace(/\.\./g, '');
-  const resolved = path.resolve(root, sanitizedKey);
-  if (!resolved.startsWith(root + path.sep)) {
-    throw new Error('Invalid object key path traversal blocked.');
+  const roots = [
+    path.resolve(process.cwd(), '.private-vault'),
+    path.join(os.tmpdir(), 'samriddhi-private-vault'),
+  ];
+  for (const root of roots) {
+    const resolved = path.resolve(root, sanitizedKey);
+    if (resolved.startsWith(root + path.sep) && fs.existsSync(resolved)) {
+      return resolved;
+    }
   }
-  return resolved;
+  return null;
 }
 
-export function savePrivateObject(params: {
+export async function savePrivateObject(params: {
   folder: 'loan-documents' | 'receipts' | 'exports';
   fileName: string;
   contentBuffer: Buffer;
-}): { privateObjectKey: string; sizeBytes: number } {
-  ensureVaultDir();
+  contentType?: string;
+}): Promise<{ privateObjectKey: string; sizeBytes: number }> {
+  await ensureDatabaseReady();
   const safeBaseName = params.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'file.bin';
   const uniquePrefix = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
   const privateObjectKey = `${params.folder}/${uniquePrefix}-${safeBaseName}`;
-  const fullPath = resolveSafePath(privateObjectKey);
+  const sizeBytes = params.contentBuffer.length;
 
-  const dir = path.dirname(fullPath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  }
+  await db
+    .insert(vaultObjects)
+    .values({
+      objectPath: privateObjectKey,
+      contentType: params.contentType || 'application/octet-stream',
+      fileName: safeBaseName,
+      sizeBytes,
+      dataBase64: params.contentBuffer.toString('base64'),
+    })
+    .onConflictDoNothing();
 
-  fs.writeFileSync(fullPath, params.contentBuffer, { mode: 0o600 });
-  return { privateObjectKey, sizeBytes: params.contentBuffer.length };
+  return { privateObjectKey, sizeBytes };
 }
 
-export function readPrivateObject(privateObjectKey: string): Buffer {
-  const fullPath = resolveSafePath(privateObjectKey);
-  if (!fs.existsSync(fullPath)) {
-    throw new Error('Requested private object was not found.');
+export async function readPrivateObject(privateObjectKey: string): Promise<Buffer> {
+  await ensureDatabaseReady();
+  const rows = await db
+    .select({ dataBase64: vaultObjects.dataBase64 })
+    .from(vaultObjects)
+    .where(eq(vaultObjects.objectPath, privateObjectKey))
+    .limit(1);
+
+  if (rows[0]?.dataBase64 !== undefined) {
+    return Buffer.from(rows[0].dataBase64, 'base64');
   }
-  return fs.readFileSync(fullPath);
+
+  // Fallback for legacy pre-existing files on local disk
+  const legacyPath = resolveLegacyVaultPath(privateObjectKey);
+  if (legacyPath) {
+    return fs.readFileSync(legacyPath);
+  }
+
+  throw new Error('Requested private object was not found.');
 }
 
-export function generateSignedDownloadUrl(params: {
+export async function generateSignedDownloadUrl(params: {
   privateObjectKey: string;
   actorUserId: string;
   mimeType: string;
   downloadName: string;
   ttlSeconds?: number;
-}): { signedUrl: string; expiresAt: string } {
+}): Promise<{ signedUrl: string; expiresAt: string }> {
+  const signingSecret = await getSigningSecret('vault');
   const ttl = Math.min(900, Math.max(30, params.ttlSeconds ?? 300)); // 30s to 15m max
   const exp = Math.floor(Date.now() / 1000) + ttl;
   const payload = `${params.privateObjectKey}|${params.actorUserId}|${exp}|${params.mimeType}|${params.downloadName}`;
-  const sig = crypto.createHmac('sha256', SIGNING_SECRET).update(payload).digest('hex');
+  const sig = crypto.createHmac('sha256', signingSecret).update(payload).digest('hex');
 
   const query = new URLSearchParams({
     key: params.privateObjectKey,
@@ -88,22 +97,27 @@ export function generateSignedDownloadUrl(params: {
   };
 }
 
-export function verifySignedDownloadParams(params: {
+export async function verifySignedDownloadParams(params: {
   key: string;
   uid: string;
   exp: string;
   mime: string;
   name: string;
   sig: string;
-}): boolean {
+}): Promise<boolean> {
   const expNum = Number(params.exp);
   if (!Number.isFinite(expNum) || expNum < Math.floor(Date.now() / 1000)) {
     return false;
   }
+  const signingSecret = await getSigningSecret('vault');
   const payload = `${params.key}|${params.uid}|${expNum}|${params.mime}|${params.name}`;
-  const expectedSig = crypto.createHmac('sha256', SIGNING_SECRET).update(payload).digest('hex');
+  const expectedSig = crypto.createHmac('sha256', signingSecret).update(payload).digest('hex');
   try {
-    return crypto.timingSafeEqual(Buffer.from(expectedSig), Buffer.from(params.sig));
+    const expectedBuf = Buffer.from(expectedSig);
+    const actualBuf = Buffer.from(params.sig);
+    return (
+      expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf)
+    );
   } catch {
     return false;
   }

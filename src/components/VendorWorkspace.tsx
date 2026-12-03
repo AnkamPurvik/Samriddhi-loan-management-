@@ -13,8 +13,11 @@ import {
   X,
   ChevronDown,
   Wallet,
+  Send,
+  LifeBuoy,
 } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext';
+import { apiRequest } from '../lib/apiClient';
 import { OfflineIndicator, PWAInstallButton } from './PWAControls';
 import { VendorHomeV0 } from './vendor/VendorHomeV0';
 import { ensureDevanagariFontLoaded } from '../utils/loadHindiFont';
@@ -61,17 +64,22 @@ export const VendorWorkspace: React.FC = () => {
     user,
     businesses,
     activeBusinessId,
+    activeBusiness,
     setActiveBusinessId,
     notifications,
     markNotificationRead,
+    lang,
+    setLang,
     logout,
   } = usePlatform();
 
   const [showNotif, setShowNotif] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
-  const [lang, setLang] = useState<'en' | 'hi'>(() =>
-    typeof document !== 'undefined' && document.documentElement.dataset.lang === 'hi' ? 'hi' : 'en'
-  );
+  const [ticketSubject, setTicketSubject] = useState('');
+  const [ticketDesc, setTicketDesc] = useState('');
+  const [ticketCategory, setTicketCategory] = useState<'ACCOUNT' | 'RECONCILIATION' | 'CONSENT' | 'TECHNICAL'>('ACCOUNT');
+  const [ticketBusy, setTicketBusy] = useState(false);
+  const [ticketFeedback, setTicketFeedback] = useState<string | null>(null);
 
   const cleanRoute = route.split('?')[0];
   const activeTab =
@@ -84,17 +92,14 @@ export const VendorWorkspace: React.FC = () => {
     if (lang === 'hi') {
       ensureDevanagariFontLoaded();
     }
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.lang = lang;
+    }
   }, [lang]);
 
   const toggleLanguage = () => {
     const next = lang === 'en' ? 'hi' : 'en';
     setLang(next);
-    if (next === 'hi') {
-      ensureDevanagariFontLoaded();
-    }
-    if (typeof document !== 'undefined') {
-      document.documentElement.dataset.lang = next;
-    }
   };
 
   return (
@@ -189,6 +194,11 @@ export const VendorWorkspace: React.FC = () => {
                     Samriddhi
                   </span>
                 )}
+                {activeBusiness && (
+                  <span className="hidden xl:inline-block ml-3 text-xs text-on-surface-variant truncate max-w-[200px]">
+                    {activeBusiness.businessType} · {activeBusiness.location}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -221,9 +231,13 @@ export const VendorWorkspace: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => setShowHelp(true)}
-                className="hidden sm:flex w-10 h-10 rounded-full items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low transition-colors"
-                aria-label="Help & Accounting Guide"
+                onClick={() => {
+                  setTicketFeedback(null);
+                  setShowHelp(true);
+                }}
+                className="flex w-9 h-9 sm:w-10 sm:h-10 rounded-full items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low transition-colors"
+                aria-label="Help & Support"
+                title="Accounting Guide & Support Ticket"
               >
                 <HelpCircle className="w-5 h-5" />
               </button>
@@ -374,14 +388,17 @@ export const VendorWorkspace: React.FC = () => {
         </div>
       )}
 
-      {/* Help Modal */}
+      {/* Help & Support Ticket Modal */}
       {showHelp && (
         <div className="fixed inset-0 z-50 bg-midnight-surface/45 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface-container-lowest border border-outline-border rounded-[20px] max-w-md w-full p-6 space-y-3.5 text-xs shadow-2xl">
+          <div className="bg-surface-container-lowest border border-outline-border rounded-[20px] max-w-lg w-full p-6 space-y-4 text-xs shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-outline-border">
-              <h3 className="font-display text-base font-bold text-on-surface">
-                Samriddhi Accounting Guardrails
-              </h3>
+              <div className="flex items-center gap-2">
+                <LifeBuoy className="w-4 h-4 text-primary-container" />
+                <h3 className="font-display text-base font-bold text-on-surface">
+                  Accounting Guardrails &amp; Platform Support
+                </h3>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowHelp(false)}
@@ -391,19 +408,98 @@ export const VendorWorkspace: React.FC = () => {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-on-surface-variant leading-relaxed">
-              <strong className="text-on-surface">1. Loans Are Liabilities:</strong> Disbursed loan
-              capital is tracked as reserved funds—never added to your earned shop sales.
-            </p>
-            <p className="text-on-surface-variant leading-relaxed">
-              <strong className="text-on-surface">2. Household Firewall:</strong> Family spending
-              reduces your personal buffer without inflating business operating expenses and stays
-              private from lenders by default.
-            </p>
-            <p className="text-on-surface-variant leading-relaxed">
-              <strong className="text-on-surface">3. Reversal-Safe Ledger:</strong> Mistakes are
-              corrected via offsetting reversals so your financial audit trail stays trustworthy.
-            </p>
+            <div className="space-y-2 bg-surface-container-low rounded-xl p-3.5">
+              <p className="text-on-surface-variant leading-relaxed">
+                <strong className="text-on-surface">1. Loans Are Liabilities:</strong> Disbursed
+                loan capital is tracked as reserved funds—never added to earned shop sales.
+              </p>
+              <p className="text-on-surface-variant leading-relaxed">
+                <strong className="text-on-surface">2. Household Firewall:</strong> Family
+                withdrawals reduce your personal buffer without inflating business expenses and stay
+                private by default.
+              </p>
+              <p className="text-on-surface-variant leading-relaxed">
+                <strong className="text-on-surface">3. Reversal-Safe Ledger:</strong> Mistakes are
+                corrected via offsetting reversals so your cash audit trail remains tamper-evident.
+              </p>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setTicketFeedback(null);
+                setTicketBusy(true);
+                try {
+                  await apiRequest('/support-tickets', {
+                    method: 'POST',
+                    body: {
+                      businessId: activeBusinessId || undefined,
+                      subject: ticketSubject.trim(),
+                      description: ticketDesc.trim(),
+                      category: ticketCategory,
+                      priority: 'MEDIUM',
+                    },
+                  });
+                  setTicketSubject('');
+                  setTicketDesc('');
+                  setTicketFeedback('Support ticket submitted to Platform Operations.');
+                } catch (err) {
+                  setTicketFeedback(
+                    err instanceof Error ? err.message : 'Unable to submit support ticket.'
+                  );
+                } finally {
+                  setTicketBusy(false);
+                }
+              }}
+              className="space-y-3 pt-1"
+            >
+              <p className="font-display text-sm font-bold text-on-surface">
+                Raise a Support Ticket
+              </p>
+              {ticketFeedback && (
+                <div className="rounded-xl bg-status-confirmed-bg text-status-confirmed-text px-3 py-2 text-xs font-medium">
+                  {ticketFeedback}
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <select
+                  value={ticketCategory}
+                  onChange={(e) => setTicketCategory(e.target.value as any)}
+                  className="h-10 rounded-xl border border-outline-border bg-surface-container-low px-3 text-xs font-medium"
+                >
+                  <option value="ACCOUNT">Account / Onboarding</option>
+                  <option value="RECONCILIATION">Payment Reconciliation</option>
+                  <option value="CONSENT">Consent &amp; Sharing</option>
+                  <option value="TECHNICAL">Technical Issue</option>
+                </select>
+                <input
+                  type="text"
+                  required
+                  minLength={4}
+                  value={ticketSubject}
+                  onChange={(e) => setTicketSubject(e.target.value)}
+                  placeholder="Short summary (e.g., UTR mismatch)"
+                  className="sm:col-span-2 h-10 rounded-xl border border-outline-border bg-surface-container-low px-3 text-xs"
+                />
+              </div>
+              <textarea
+                rows={3}
+                required
+                minLength={6}
+                value={ticketDesc}
+                onChange={(e) => setTicketDesc(e.target.value)}
+                placeholder="Describe what happened so our operations desk can inspect..."
+                className="w-full rounded-xl border border-outline-border bg-surface-container-low p-3 text-xs"
+              />
+              <button
+                type="submit"
+                disabled={ticketBusy}
+                className="w-full h-10 rounded-full bg-primary-container hover:bg-primary-deep text-on-primary font-semibold text-xs flex items-center justify-center gap-1.5"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{ticketBusy ? 'Submitting...' : 'Submit Ticket to Operations'}</span>
+              </button>
+            </form>
           </div>
         </div>
       )}

@@ -59,9 +59,8 @@ interface DashboardSummarySnap {
     totalHouseholdDrawPaise: number;
   };
   intelligence?: {
-    readiness?: {
-      label: string;
-    };
+    readinessLevel?: string;
+    readinessLabel?: string;
     dataConfidence?: {
       qualityGrade: string;
       recordedDays: number;
@@ -337,12 +336,12 @@ export const VendorReportsV4: React.FC = () => {
               </span>
             </div>
             <p className="font-display text-2xl font-extrabold text-on-surface">
-              {dashSnap?.intelligence?.readiness?.label || 'Active Dossier'}
+              {dashSnap?.intelligence?.readinessLabel || 'Insufficient Data'}
             </p>
             <p className="text-xs text-on-surface-variant">
               Data Confidence:{' '}
               <strong className="text-on-surface">
-                Grade {dashSnap?.intelligence?.dataConfidence?.qualityGrade || 'HIGH'}
+                Grade {dashSnap?.intelligence?.dataConfidence?.qualityGrade || 'LOW'}
               </strong>{' '}
               · {activeConsentsCount} active lender {activeConsentsCount === 1 ? 'grant' : 'grants'}
             </p>

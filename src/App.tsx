@@ -31,11 +31,19 @@ const AdminConsole = lazy(() =>
 );
 
 const PlatformRouter: React.FC = () => {
-  const { route, isAuthenticated, user, vendor, businesses, isLoadingSession, pendingLaunchRole } =
-    usePlatform();
+  const {
+    route,
+    isAuthenticated,
+    user,
+    vendor,
+    businesses,
+    isLoadingSession,
+    isBootstrappingSession,
+    pendingLaunchRole,
+  } = usePlatform();
   const cleanRoute = route.split('?')[0];
 
-  if (isLoadingSession && !user) {
+  if ((isLoadingSession || isBootstrappingSession) && !user) {
     return <WorkspaceVaultBoot role={pendingLaunchRole} />;
   }
 
@@ -64,6 +72,23 @@ const PlatformRouter: React.FC = () => {
       }
     />
   );
+
+  if (cleanRoute === '/admin/login') {
+    if (isAuthenticated && user?.role === 'PLATFORM_ADMIN') {
+      return (
+        <Suspense fallback={fallback}>
+          <div className={accessibilityClasses}>
+            <AdminConsole />
+          </div>
+        </Suspense>
+      );
+    }
+    return (
+      <Suspense fallback={fallback}>
+        <PlatformAuthOnboarding initialMode="admin-login" />
+      </Suspense>
+    );
+  }
 
   if (cleanRoute === '/login' || cleanRoute === '/auth/login') {
     return (
@@ -102,11 +127,11 @@ const PlatformRouter: React.FC = () => {
     );
   }
 
-  if (user.role === 'PLATFORM_ADMIN' || cleanRoute.startsWith('/admin')) {
+  if (user.role === 'PLATFORM_ADMIN') {
     return (
       <Suspense fallback={fallback}>
         <div className={accessibilityClasses}>
-          {user.role === 'PLATFORM_ADMIN' ? <AdminConsole /> : <VendorWorkspace />}
+          <AdminConsole />
         </div>
       </Suspense>
     );
@@ -114,17 +139,12 @@ const PlatformRouter: React.FC = () => {
 
   if (
     user.role === 'LENDER_OFFICER' ||
-    user.role === 'LENDER_ADMIN' ||
-    cleanRoute.startsWith('/lender')
+    user.role === 'LENDER_ADMIN'
   ) {
     return (
       <Suspense fallback={fallback}>
         <div className={accessibilityClasses}>
-          {user.role === 'LENDER_OFFICER' || user.role === 'LENDER_ADMIN' ? (
-            <LenderWorkspace />
-          ) : (
-            <VendorWorkspace />
-          )}
+          <LenderWorkspace />
         </div>
       </Suspense>
     );

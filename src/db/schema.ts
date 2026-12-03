@@ -813,8 +813,10 @@ export const supportTickets = pgTable(
     reporterUserId: uuid('reporter_user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
+    businessId: uuid('business_id').references(() => businesses.id, { onDelete: 'set null' }),
     reporterName: text('reporter_name').notNull(),
     subject: text('subject').notNull(),
+    description: text('description'),
     category: text('category').notNull().default('RECONCILIATION'), // RECONCILIATION | CONSENT | ACCOUNT | TECHNICAL
     status: text('status').notNull().default('OPEN'), // OPEN | IN_PROGRESS | RESOLVED
     priority: text('priority').notNull().default('MEDIUM'),
@@ -825,3 +827,38 @@ export const supportTickets = pgTable(
   },
   (table) => [index('idx_support_tickets_status').on(table.status)]
 );
+
+export const vaultObjects = pgTable(
+  'vault_objects',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    objectPath: text('object_path').notNull().unique(),
+    contentType: text('content_type').notNull().default('application/octet-stream'),
+    fileName: text('file_name').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    dataBase64: text('data_base_64').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('idx_vault_objects_path').on(table.objectPath)]
+);
+
+export const authorizedAdmins = pgTable(
+  'authorized_admins',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    email: text('email').notNull().unique(),
+    fullName: text('full_name'),
+    note: text('note'),
+    isActive: boolean('is_active').notNull().default(true),
+    addedByUserId: uuid('added_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('idx_authorized_admins_email').on(table.email)]
+);
+
+export const systemSettings = pgTable('system_settings', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});

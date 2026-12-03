@@ -131,6 +131,13 @@ function computeDaysUntil(isoDate: string): number {
   return Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
 }
 
+function formatLocalIsoDate(d: Date): string {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 function formatShortDate(isoDate: string): string {
   const d = new Date(`${isoDate}T00:00:00`);
   if (Number.isNaN(d.getTime())) return isoDate;
@@ -138,7 +145,7 @@ function formatShortDate(isoDate: string): string {
 }
 
 export const VendorHomeV0: React.FC = () => {
-  const { activeBusinessId, navigate, dataRevision, bumpDataRevision, refreshSession } =
+  const { activeBusinessId, navigate, dataRevision, bumpDataRevision, refreshSession, lang } =
     usePlatform();
   const [data, setData] = useState<DashboardPayload | null>(null);
   const [txRows, setTxRows] = useState<TransactionLite[]>([]);
@@ -147,7 +154,7 @@ export const VendorHomeV0: React.FC = () => {
 
   // Interactive states
   const [selectedDayIdx, setSelectedDayIdx] = useState<number>(6);
-  const [stressFeedback, setStressFeedback] = useState<string | null>(null);
+  const [showStressDrawer, setShowStressDrawer] = useState(false);
 
   // Reserve Cash modal
   const [showReserveModal, setShowReserveModal] = useState(false);
@@ -213,7 +220,7 @@ export const VendorHomeV0: React.FC = () => {
     for (let i = 6; i >= 0; i -= 1) {
       const d = new Date(today);
       d.setDate(today.getDate() - i);
-      const iso = d.toISOString().slice(0, 10);
+      const iso = formatLocalIsoDate(d);
       const fullLabel = d.toLocaleDateString('en-US', { weekday: 'short' });
       byDate.set(iso, { sales: 0, expense: 0 });
       days.push({
@@ -333,7 +340,7 @@ export const VendorHomeV0: React.FC = () => {
     );
   }
 
-  const { summary, intelligence, nextRepayment } = data;
+  const { summary, intelligence, nextRepayment, activeLoansCount } = data;
   const statusMeta = READINESS_STATUS[intelligence.readinessLevel] || READINESS_STATUS.INSUFFICIENT_DATA;
 
   const weekNetPaise = summary.weekIncomePaise - summary.weekExpensePaise;
@@ -342,18 +349,21 @@ export const VendorHomeV0: React.FC = () => {
       ? Math.round((weekNetPaise / Math.max(10000, summary.availableCashPaise)) * 1000) / 10
       : 0;
 
-  // Data Confidence Ring percentage from real recorded days & confirmed ratio
+  // Data Confidence Ring percentage from real recorded days & confirmed ratio (0% on empty ledger)
   const coverageRatio =
     intelligence.dataConfidence.windowDays > 0
       ? intelligence.dataConfidence.recordedDays / intelligence.dataConfidence.windowDays
       : 0;
-  const confidencePct = Math.min(
-    100,
-    Math.max(
-      12,
-      Math.round(coverageRatio * 70 + (intelligence.dataConfidence.confirmedRatioPct / 100) * 30)
-    )
-  );
+  const confidencePct =
+    intelligence.dataConfidence.recordedDays === 0
+      ? 0
+      : Math.min(
+          100,
+          Math.max(
+            5,
+            Math.round(coverageRatio * 70 + (intelligence.dataConfidence.confirmedRatioPct / 100) * 30)
+          )
+        );
   const ringCircumference = 163.36; // r=26
   const ringOffset = ringCircumference * (1 - confidencePct / 100);
   const desktopRingCirc = 119.38; // r=19
@@ -361,30 +371,32 @@ export const VendorHomeV0: React.FC = () => {
 
   // Next repayment countdown gauge
   const daysLeft = nextRepayment ? computeDaysUntil(nextRepayment.dueDate) : 0;
-  const dueProgress = nextRepayment ? Math.min(1, Math.max(0.08, (30 - Math.min(30, daysLeft)) / 30)) : 1;
+  const dueProgress = nextRepayment ? Math.min(1, Math.max(0.08, (30 - Math.min(30, daysLeft)) / 30)) : 0;
   const mobileGaugeCirc = 144.5;
   const desktopGaugeCirc = 314.16;
 
-  // Reserve vs Target
+  // Reserve vs Target (0 when fresh account has no loan and no reserve floor target)
   const reserveTargetPaise =
-    nextRepayment?.amountDuePaise || intelligence.scenarios.EXPECTED.reserveFloorPaise || 1000000;
+    nextRepayment?.amountDuePaise || intelligence.scenarios.EXPECTED.reserveFloorPaise || 0;
   const reserveProgressPct =
     reserveTargetPaise > 0
       ? Math.min(100, Math.round((summary.cashReservedPaise / reserveTargetPaise) * 100))
-      : 100;
+      : summary.cashReservedPaise > 0
+        ? 100
+        : 0;
   const reserveRemainingPaise = Math.max(0, reserveTargetPaise - summary.cashReservedPaise);
   const floorMarkerPct =
-    reserveTargetPaise > 0
+    reserveTargetPaise > 0 && intelligence.scenarios.EXPECTED.reserveFloorPaise > 0
       ? Math.min(
           96,
           Math.max(
-            20,
+            8,
             Math.round(
               (intelligence.scenarios.EXPECTED.reserveFloorPaise / reserveTargetPaise) * 100
             )
           )
         )
-      : 80;
+      : 0;
 
   // Weekly chart scaling
   const maxBarPaise = Math.max(
@@ -399,22 +411,50 @@ export const VendorHomeV0: React.FC = () => {
       ? (Math.max(0, summary.availableCashPaise) / nextRepayment.amountDuePaise).toFixed(1)
       : null;
 
-  const handleRunStressCheck = () => {
-    const conservativeGap = intelligence.scenarios.CONSERVATIVE.repaymentGapPaise;
-    if (conservativeGap <= 0) {
-      setStressFeedback(
-        coverageMultiple ? `Buffer Verified (${coverageMultiple}x)` : 'Conservative Buffer OK'
-      );
-    } else {
-      setStressFeedback(`Gap: ${formatPaise(conservativeGap)} — Open Plan`);
-    }
-    setTimeout(() => {
-      setStressFeedback(null);
-    }, 3200);
-  };
+  const isCleanSlate = txRows.length === 0 && activeLoansCount === 0;
 
   return (
     <div className="flex flex-col gap-5 lg:gap-6">
+      {isCleanSlate && (
+        <section className="rounded-[24px] bg-gradient-to-r from-midnight-surface via-midnight-surface to-[#162147] text-midnight-text-primary p-5 sm:p-6 shadow-md border border-midnight-border/70">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-primary-container/25 text-primary-fixed text-[11px] font-bold uppercase tracking-wider">
+                <Sparkles className="w-3 h-3" />
+                <span>{lang === 'hi' ? 'नया खाता तैयार' : 'Fresh Clean-Slate Workspace'}</span>
+              </span>
+              <h2 className="font-display text-lg font-bold text-midnight-text-primary mt-2">
+                {lang === 'hi'
+                  ? 'अपने व्यवसाय की पहली वास्तविक एंट्री से शुरुआत करें'
+                  : 'Start your real ledger with zero prefilled dummy data'}
+              </h2>
+              <p className="text-xs text-midnight-text-variant mt-1">
+                {lang === 'hi'
+                  ? 'जैसे ही आप बिक्री, खर्च और प्लान जोड़ेंगे, आपका नकदी पूर्वानुमान सक्रिय हो जाएगा।'
+                  : 'Confidence rings, cashflow pulse, and readiness scores compute strictly from your real entries.'}
+              </p>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 shrink-0">
+              {[
+                { label: lang === 'hi' ? '1. पहली बिक्री जोड़ें' : '1. Log First Sale', route: '/app/business?action=add' },
+                { label: lang === 'hi' ? '2. 30-दिन प्लान' : '2. Build Cash Plan', route: '/app/cash-plan' },
+                { label: lang === 'hi' ? '3. ऋण जांचें' : '3. Loans & Credit', route: '/app/loans' },
+                { label: lang === 'hi' ? '4. दुकान विवरण' : '4. Shop Settings', route: '/app/profile' },
+              ].map((stepItem) => (
+                <button
+                  key={stepItem.route}
+                  type="button"
+                  onClick={() => navigate(stepItem.route)}
+                  className="px-3 py-2.5 rounded-xl bg-midnight-container hover:bg-primary-container text-xs font-semibold text-midnight-text-primary transition-colors text-left flex items-center justify-between gap-1"
+                >
+                  <span>{stepItem.label}</span>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
       {/* TOP BENTO ROW (12 cols desktop / single stack mobile) */}
       <div className="grid grid-cols-12 gap-4 lg:gap-6">
         {/* 1. HERO CARD: Today's Liquid Cash (6 cols desktop) */}
@@ -429,7 +469,7 @@ export const VendorHomeV0: React.FC = () => {
               <div className="flex items-center gap-2 min-w-0">
                 <span className="w-2 h-2 rounded-full bg-primary-container shadow-[0_0_8px_rgba(37,99,235,0.85)] shrink-0" />
                 <span className="text-xs font-semibold uppercase tracking-wider text-midnight-text-variant truncate">
-                  Today&rsquo;s liquid cash
+                  {lang === 'hi' ? 'आज की उपलब्ध नकदी' : "Today\u2019s liquid cash"}
                 </span>
               </div>
               <div className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-primary-container/20 text-inverse-primary text-xs font-semibold tabular-nums shrink-0">
@@ -586,7 +626,7 @@ export const VendorHomeV0: React.FC = () => {
         <section className="col-span-12 md:col-span-6 lg:col-span-3 rounded-[20px] bg-surface-container-lowest border border-outline-border p-5 lg:p-6 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)] flex flex-col justify-between gap-4">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant whitespace-nowrap">
-              Next repayment
+              {lang === 'hi' ? 'अगली किश्त' : 'Next repayment'}
             </span>
             <span
               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 ${statusMeta.bg} ${statusMeta.text}`}
@@ -753,19 +793,49 @@ export const VendorHomeV0: React.FC = () => {
             )}
           </div>
 
+          {showStressDrawer && (
+            <div className="relative z-10 rounded-xl bg-midnight-surface text-midnight-text-primary p-3 space-y-2 text-[11px]">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-secondary-fixed">3-Scenario Stress Test</span>
+                <button
+                  type="button"
+                  onClick={() => setShowStressDrawer(false)}
+                  className="text-midnight-text-variant hover:text-white"
+                  aria-label="Close stress check"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {(['CONSERVATIVE', 'EXPECTED', 'OPTIMISTIC'] as const).map((sc) => {
+                const row = intelligence.scenarios[sc];
+                return (
+                  <div key={sc} className="flex items-center justify-between border-t border-midnight-border/60 pt-1.5 tabular-nums">
+                    <span className="text-midnight-text-variant">{sc}</span>
+                    <span className={row.repaymentGapPaise > 0 ? 'text-rose-300 font-semibold' : 'text-emerald-300 font-semibold'}>
+                      {row.repaymentGapPaise > 0
+                        ? `Gap ${formatPaise(row.repaymentGapPaise)}`
+                        : `Surplus ${formatPaise(row.forecastCashForDebtPaise - row.contractualRepaymentsDuePaise)}`}
+                    </span>
+                  </div>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => navigate('/app/cash-plan')}
+                className="w-full py-1.5 rounded-lg bg-primary-container text-on-primary font-semibold text-center"
+              >
+                Tune 30-Day Cash Plan →
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
-            onClick={() => {
-              if (stressFeedback && stressFeedback.includes('Open Plan')) {
-                navigate('/app/cash-plan');
-              } else {
-                handleRunStressCheck();
-              }
-            }}
+            onClick={() => setShowStressDrawer((prev) => !prev)}
             className="relative z-10 w-full h-10 rounded-full bg-secondary hover:bg-secondary-container text-on-secondary text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors shadow-sm shadow-secondary/20"
           >
             <Zap className="w-4 h-4" />
-            <span>{stressFeedback || 'Run Stress Check'}</span>
+            <span>{showStressDrawer ? 'Hide Stress Breakdown' : lang === 'hi' ? 'स्ट्रेस टेस्ट चलाएँ' : 'Run Stress Check'}</span>
           </button>
         </section>
       </div>
@@ -806,24 +876,28 @@ export const VendorHomeV0: React.FC = () => {
                 className="h-full rounded-full bg-gradient-to-r from-primary to-primary-container transition-all duration-500"
                 style={{ width: `${reserveProgressPct}%` }}
               />
-              <div
-                className="absolute -top-1 w-1.5 h-5 rounded-full bg-tertiary-soft shadow-[0_0_8px_rgba(251,191,36,0.8)]"
-                style={{ left: `calc(${floorMarkerPct}% - 3px)` }}
-                title={`Safety reserve floor: ${formatPaise(intelligence.scenarios.EXPECTED.reserveFloorPaise)}`}
-              />
+              {floorMarkerPct > 0 && (
+                <div
+                  className="absolute -top-1 w-1.5 h-5 rounded-full bg-tertiary-soft shadow-[0_0_8px_rgba(251,191,36,0.8)]"
+                  style={{ left: `calc(${floorMarkerPct}% - 3px)` }}
+                  title={`Safety reserve floor: ${formatPaise(intelligence.scenarios.EXPECTED.reserveFloorPaise)}`}
+                />
+              )}
             </div>
 
             <div className="flex items-center justify-between text-xs text-on-surface-variant tabular-nums">
               <span>₹0</span>
-              <span>Target: {formatPaise(reserveTargetPaise)}</span>
+              <span>Target: {reserveTargetPaise > 0 ? formatPaise(reserveTargetPaise) : 'Not set'}</span>
             </div>
           </div>
 
           <div className="flex items-center justify-between gap-2 pt-1 border-t border-outline-border/70">
             <span className="text-xs text-on-surface-variant">
-              {reserveRemainingPaise > 0
-                ? `${formatPaise(reserveRemainingPaise)} more to reach target`
-                : 'Repayment target fully reserved'}
+              {reserveTargetPaise === 0
+                ? 'No active dues — optionally set a savings cushion'
+                : reserveRemainingPaise > 0
+                  ? `${formatPaise(reserveRemainingPaise)} more to reach target`
+                  : 'Repayment target fully reserved'}
             </span>
             <button
               type="button"

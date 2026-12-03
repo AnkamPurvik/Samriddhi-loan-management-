@@ -53,7 +53,7 @@ const LenderTabSkeleton: React.FC = () => (
 );
 
 export const LenderWorkspace: React.FC = () => {
-  const { route, navigate, user, institution, logout } = usePlatform();
+  const { route, navigate, user, institution, logout, applyAuthSession } = usePlatform();
   const cleanRoute = route.split('?')[0];
   const activeTab: LenderTab = cleanRoute.includes('/borrowers')
     ? 'borrowers'
@@ -78,6 +78,11 @@ export const LenderWorkspace: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [banner, setBanner] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [setupInstName, setSetupInstName] = useState('');
+  const [setupRegCode, setSetupRegCode] = useState('');
+  const [setupLocation, setSetupLocation] = useState('');
+  const [setupDesignation, setSetupDesignation] = useState('Credit Officer');
+  const [setupBusy, setSetupBusy] = useState(false);
 
   // Payment Callback Simulator State
   const [simPaymentId, setSimPaymentId] = useState('');
@@ -127,6 +132,7 @@ export const LenderWorkspace: React.FC = () => {
 
   // On-demand tab data loading: fetch Overview (for KPIs + sidebar badges) and ONLY the active tab
   useEffect(() => {
+    if (!institution) return;
     let cancelled = false;
     const tabsToLoad: LenderTab[] = [];
     if (!loadedTabsRef.current.has('overview')) {
@@ -156,7 +162,7 @@ export const LenderWorkspace: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [activeTab, fetchTabEndpoint, refreshTick]);
+  }, [activeTab, fetchTabEndpoint, refreshTick, institution]);
 
   // Consent-gated summary fetch whenever selectedBizId changes on borrowers tab
   const loadBorrowerSummary = useCallback(async (bizId: string) => {
@@ -433,6 +439,138 @@ export const LenderWorkspace: React.FC = () => {
   ];
 
   const instName = institution?.name || overview?.institution.name || 'Partner Institution';
+
+  if (!institution) {
+    return (
+      <div className="min-h-screen bg-surface text-on-surface flex items-center justify-center p-6">
+        <div className="max-w-lg w-full bg-surface-container-lowest border border-outline-border rounded-[24px] p-7 shadow-sm space-y-5">
+          <div className="flex items-center justify-between">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary-fixed/30 text-primary-deep text-xs font-semibold">
+              <Landmark className="w-3.5 h-3.5" />
+              <span>Fresh Lender Account Setup</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="text-xs font-semibold text-on-surface-variant hover:text-on-surface"
+            >
+              Sign out
+            </button>
+          </div>
+          <div>
+            <h1 className="font-display text-2xl font-extrabold text-on-surface">
+              Register Your Lending Institution
+            </h1>
+            <p className="text-sm text-on-surface-variant mt-1.5 leading-relaxed">
+              Your lender workspace starts clean with zero demo borrowers. Register your NBFC, MFI,
+              or cooperative institution below—or ask a Platform Admin to assign you to an existing
+              institution.
+            </p>
+          </div>
+          {banner && (
+            <div
+              className={`rounded-xl px-4 py-3 text-sm border ${
+                banner.tone === 'err'
+                  ? 'bg-status-shortfall-bg border-error-crimson/20 text-status-shortfall-text'
+                  : 'bg-status-ready-bg border-emerald-500/20 text-status-ready-text'
+              }`}
+            >
+              {banner.text}
+            </div>
+          )}
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setBanner(null);
+              setSetupBusy(true);
+              try {
+                const session = await apiRequest<any>('/lender/institution', {
+                  method: 'POST',
+                  body: {
+                    name: setupInstName.trim(),
+                    registrationCode: setupRegCode.trim(),
+                    location: setupLocation.trim(),
+                    designation: setupDesignation.trim() || 'Credit Officer',
+                  },
+                });
+                applyAuthSession(session, '/lender/overview');
+              } catch (err) {
+                setBanner({
+                  tone: 'err',
+                  text: err instanceof Error ? err.message : 'Failed to register institution.',
+                });
+              } finally {
+                setSetupBusy(false);
+              }
+            }}
+            className="space-y-3.5"
+          >
+            <div>
+              <label className="block text-xs font-semibold text-on-surface-variant mb-1">
+                Institution Name
+              </label>
+              <input
+                type="text"
+                required
+                value={setupInstName}
+                onChange={(e) => setSetupInstName(e.target.value)}
+                placeholder="e.g., Sahayata Microfinance Pvt. Ltd."
+                className="w-full h-11 rounded-xl border border-outline-border bg-surface-container-low px-3.5 text-sm"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-on-surface-variant mb-1">
+                  NBFC / MFI Registration Code
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={setupRegCode}
+                  onChange={(e) => setSetupRegCode(e.target.value)}
+                  placeholder="e.g., NBFC-MFI-2026-01"
+                  className="w-full h-11 rounded-xl border border-outline-border bg-surface-container-low px-3.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-on-surface-variant mb-1">
+                  City / State
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={setupLocation}
+                  onChange={(e) => setSetupLocation(e.target.value)}
+                  placeholder="e.g., Pune, Maharashtra"
+                  className="w-full h-11 rounded-xl border border-outline-border bg-surface-container-low px-3.5 text-sm"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-on-surface-variant mb-1">
+                Your Designation
+              </label>
+              <input
+                type="text"
+                required
+                value={setupDesignation}
+                onChange={(e) => setSetupDesignation(e.target.value)}
+                placeholder="Credit Officer"
+                className="w-full h-11 rounded-xl border border-outline-border bg-surface-container-low px-3.5 text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={setupBusy}
+              className="w-full h-12 rounded-full bg-primary-container hover:bg-primary-deep text-on-primary font-semibold text-sm transition-all shadow-md"
+            >
+              {setupBusy ? 'Creating Institution...' : 'Initialize Clean Lender Desk'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-surface text-on-surface flex">

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { usePlatform } from '../../context/PlatformContext';
 import { apiRequest, formatPaise, paiseToInputRupees } from '../../lib/apiClient';
+import { computeKfsPreview, PATH_TO_YES_TEMPLATES } from '../../utils/lenderAnalytics';
 
 interface LoanScheduleRow {
   id: string;
@@ -168,6 +169,12 @@ export const VendorLoansV2: React.FC = () => {
   const [appAmountRupees, setAppAmountRupees] = useState('35000');
   const [appTenure, setAppTenure] = useState('6');
   const [appPurpose, setAppPurpose] = useState('Festival inventory expansion');
+  const [appEquipRupees, setAppEquipRupees] = useState('0');
+  const [appInventoryRupees, setAppInventoryRupees] = useState('25000');
+  const [appWorkingCapRupees, setAppWorkingCapRupees] = useState('10000');
+  const [uploadDocType, setUploadDocType] = useState<
+    'BANK_STATEMENT' | 'SHOP_LICENSE' | 'GST_RETURN' | 'INVOICE_BATCH' | 'KYC_ID'
+  >('BANK_STATEMENT');
 
   const loadData = useCallback(async () => {
     if (!activeBusinessId) return;
@@ -285,7 +292,9 @@ export const VendorLoansV2: React.FC = () => {
           requestedAmountRupees: Number(appAmountRupees),
           tenureMonths: Number(appTenure),
           purpose: appPurpose.trim(),
-          workingCapitalRupees: Number(appAmountRupees),
+          equipmentRupees: Math.max(0, Number(appEquipRupees) || 0),
+          inventoryRupees: Math.max(0, Number(appInventoryRupees) || 0),
+          workingCapitalRupees: Math.max(0, Number(appWorkingCapRupees) || 0),
           submitImmediately: true,
         },
       });
@@ -323,7 +332,7 @@ export const VendorLoansV2: React.FC = () => {
       await apiRequest(`/loan-applications/${appId}/documents`, {
         method: 'POST',
         body: {
-          documentType: 'BANK_STATEMENT',
+          documentType: uploadDocType,
           fileName: file.name,
           mimeType: allowedMime,
           contentBase64,
@@ -364,6 +373,21 @@ export const VendorLoansV2: React.FC = () => {
   const selectedLoan = loans.find((l) => l.id === selectedLoanId) || loans[0] || null;
   const selectedApp = applications.find((a) => a.id === selectedAppId) || applications[0] || null;
   const activeInstitution = institutions.find((i) => i.id === appInstId);
+  const selectedProduct =
+    activeInstitution?.products.find((p) => p.id === appProductId) || activeInstitution?.products[0];
+  const kfsPreview = useMemo(() => {
+    const amt = Math.max(0, Number(appAmountRupees) || 0);
+    const tenure = Math.max(1, Number(appTenure) || 6);
+    const apr = Number(selectedProduct?.annualInterestRatePct || 16);
+    const feePct = Number(selectedProduct?.processingFeePct || 2);
+    if (amt <= 0) return null;
+    return computeKfsPreview({
+      principalPaise: Math.round(amt * 100),
+      annualInterestRatePct: apr,
+      processingFeePct: feePct,
+      tenureMonths: tenure,
+    });
+  }, [appAmountRupees, appTenure, selectedProduct]);
 
   const summary = useMemo(() => {
     const totalOutstandingPaise = loans.reduce((sum, l) => sum + l.outstandingPrincipalPaise, 0);
@@ -957,29 +981,69 @@ export const VendorLoansV2: React.FC = () => {
                           {selectedApp.denialReasonCode ? ` (${selectedApp.denialReasonCode})` : ''}
                         </p>
                       )}
+
+                      {selectedApp.status === 'REJECTED' && (() => {
+                        const matchedTemplate = PATH_TO_YES_TEMPLATES.find(
+                          (tpl) => tpl.code === selectedApp.denialReasonCode
+                        );
+                        const steps = matchedTemplate?.vendorRecoverySteps || [
+                          'Log at least 14 consecutive active business days in your cashbook.',
+                          'Verify physical cash drawer via Daily Close to boost data confidence.',
+                          'Keep a 30-day active Consent Grant open with your partner lender.',
+                        ];
+                        return (
+                          <div className="rounded-xl bg-status-reported-bg border border-tertiary-soft/40 p-3.5 space-y-2 text-xs">
+                            <p className="font-bold text-on-surface flex items-center gap-1.5">
+                              <Sparkles className="w-3.5 h-3.5 text-tertiary" />
+                              <span>
+                                {matchedTemplate?.label || '30-Day Path to Re-Apply Checklist'}
+                              </span>
+                            </p>
+                            <ul className="space-y-1 text-on-surface-variant list-disc pl-4">
+                              {steps.map((stepText, idx) => (
+                                <li key={idx}>{stepText}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {/* Private Vault Supporting Documents */}
                     <div className="space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-xs font-bold text-on-surface flex items-center gap-1.5">
                           <ShieldCheck className="w-4 h-4 text-primary-container" />
                           <span>Private Vault Documents</span>
                         </p>
-                        <label className="min-h-[34px] px-3 py-1.5 text-xs font-semibold text-status-confirmed-text bg-status-confirmed-bg hover:bg-primary-fixed rounded-full cursor-pointer inline-flex items-center gap-1.5 transition-colors">
-                          <FileUp className="w-3.5 h-3.5" />
-                          <span>Upload Doc</span>
-                          <input
-                            type="file"
-                            className="sr-only"
-                            accept=".pdf,.png,.jpg,.jpeg,.txt,.csv"
-                            onChange={(e) => {
-                              const file = e.target.files?.[0] || null;
-                              void handleUploadPrivateDoc(selectedApp.id, file);
-                              e.target.value = '';
-                            }}
-                          />
-                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            aria-label="Document type"
+                            value={uploadDocType}
+                            onChange={(e) => setUploadDocType(e.target.value as any)}
+                            className="h-8 rounded-full border border-outline-border bg-surface-container-low px-2.5 text-[11px] font-semibold text-on-surface"
+                          >
+                            <option value="BANK_STATEMENT">Bank Statement</option>
+                            <option value="SHOP_LICENSE">Shop License</option>
+                            <option value="GST_RETURN">GST Return</option>
+                            <option value="INVOICE_BATCH">Supplier Invoices</option>
+                            <option value="KYC_ID">KYC / Udyam ID</option>
+                          </select>
+                          <label className="min-h-[34px] px-3 py-1.5 text-xs font-semibold text-status-confirmed-text bg-status-confirmed-bg hover:bg-primary-fixed rounded-full cursor-pointer inline-flex items-center gap-1.5 transition-colors">
+                            <FileUp className="w-3.5 h-3.5" />
+                            <span>Upload Doc</span>
+                            <input
+                              type="file"
+                              className="sr-only"
+                              accept=".pdf,.png,.jpg,.jpeg,.txt,.csv"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0] || null;
+                                void handleUploadPrivateDoc(selectedApp.id, file);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                        </div>
                       </div>
 
                       <div className="divide-y divide-outline-border border border-outline-border rounded-xl overflow-hidden bg-surface-container-lowest">
@@ -1026,7 +1090,7 @@ export const VendorLoansV2: React.FC = () => {
       {/* ADD EXISTING LOAN MODAL */}
       {showAddLoan && (
         <div className="fixed inset-0 z-50 bg-midnight-surface/55 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface-container-lowest border border-outline-border rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+          <div className="bg-surface-container-lowest border border-outline-border rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-outline-border">
               <h3 className="font-display text-lg font-bold text-on-surface">Add Existing Loan</h3>
               <button
@@ -1149,7 +1213,7 @@ export const VendorLoansV2: React.FC = () => {
       {/* RECORD PAYMENT MODAL */}
       {payTarget && (
         <div className="fixed inset-0 z-50 bg-midnight-surface/55 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface-container-lowest border border-outline-border rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+          <div className="bg-surface-container-lowest border border-outline-border rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-outline-border">
               <div>
                 <h3 className="font-display text-lg font-bold text-on-surface">Record Repayment</h3>
@@ -1243,7 +1307,7 @@ export const VendorLoansV2: React.FC = () => {
       {/* NEW LOAN APPLICATION MODAL */}
       {showNewApp && (
         <div className="fixed inset-0 z-50 bg-midnight-surface/55 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface-container-lowest border border-outline-border rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+          <div className="bg-surface-container-lowest border border-outline-border rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-outline-border">
               <h3 className="font-display text-lg font-bold text-on-surface">
                 New Loan Application
@@ -1336,6 +1400,67 @@ export const VendorLoansV2: React.FC = () => {
                   className="w-full min-h-[44px] px-3 py-2 text-sm bg-surface-container-lowest border border-outline-border rounded-xl"
                 />
               </div>
+              <div>
+                <p className="text-xs font-semibold text-on-surface-variant mb-1.5">
+                  Use-of-Funds Breakdown (₹)
+                </p>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-outline mb-0.5">Equipment</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={appEquipRupees}
+                      onChange={(e) => setAppEquipRupees(e.target.value)}
+                      className="w-full h-9 px-2.5 text-xs tabular-nums border border-outline-border rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-outline mb-0.5">Inventory</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={appInventoryRupees}
+                      onChange={(e) => setAppInventoryRupees(e.target.value)}
+                      className="w-full h-9 px-2.5 text-xs tabular-nums border border-outline-border rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-outline mb-0.5">Working Cap</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={appWorkingCapRupees}
+                      onChange={(e) => setAppWorkingCapRupees(e.target.value)}
+                      className="w-full h-9 px-2.5 text-xs tabular-nums border border-outline-border rounded-lg"
+                    />
+                  </div>
+                </div>
+              </div>
+              {kfsPreview && (
+                <div className="rounded-xl bg-midnight-surface text-midnight-text-primary p-3.5 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-primary-fixed">Live KFS Fact Sheet Preview</span>
+                    <span className="text-[11px] text-tertiary-soft font-semibold">
+                      {kfsPreview.effectiveAprPct}% Effective APR
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 pt-1 tabular-nums">
+                    <div>
+                      <p className="text-[10px] text-midnight-text-variant">Monthly EMI</p>
+                      <p className="font-bold text-white">{formatPaise(kfsPreview.monthlyEmiPaise)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-midnight-text-variant">Net Disbursed</p>
+                      <p className="font-bold text-emerald-300">{formatPaise(kfsPreview.netDisbursedPaise)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-midnight-text-variant">Total Interest</p>
+                      <p className="font-bold text-midnight-text-primary">{formatPaise(kfsPreview.totalInterestPaise)}</p>
+                    </div>
+                  </div>
+                </div>
+              )}
               <button
                 type="submit"
                 className="w-full min-h-[44px] py-2.5 text-sm font-semibold text-on-primary bg-primary-container hover:bg-primary-deep rounded-full transition-colors"
