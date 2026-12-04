@@ -415,6 +415,16 @@ export const VendorHomeV0: React.FC = () => {
 
   return (
     <div className="flex flex-col gap-5 lg:gap-6">
+      <header className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1">
+        <div>
+          <h1 className="font-display text-xl sm:text-2xl font-extrabold text-on-surface tracking-tight">
+            {data.business.businessName}
+          </h1>
+          <p className="text-xs sm:text-sm text-on-surface-variant mt-0.5">
+            {data.business.businessType} · {data.business.location}
+          </p>
+        </div>
+      </header>
       {isCleanSlate && (
         <section className="rounded-[24px] bg-gradient-to-r from-midnight-surface via-midnight-surface to-[#162147] text-midnight-text-primary p-5 sm:p-6 shadow-md border border-midnight-border/70">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -729,9 +739,9 @@ export const VendorHomeV0: React.FC = () => {
           <button
             type="button"
             onClick={() => navigate('/app/loans')}
-            className="w-full flex items-center justify-between bg-surface-container-low hover:bg-surface-container rounded-xl px-3.5 py-2.5 transition-colors text-xs"
+            className="w-full flex items-start sm:items-center justify-between gap-2 bg-surface-container-low hover:bg-surface-container rounded-xl px-3.5 py-2.5 transition-colors text-xs"
           >
-            <span className="text-on-surface-variant font-medium truncate">
+            <span className="text-on-surface-variant font-medium text-left whitespace-normal leading-snug">
               {nextRepayment
                 ? `${nextRepayment.lenderName} #${nextRepayment.installmentNumber}`
                 : 'View loan register'}

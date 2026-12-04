@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   Plus,
   RotateCcw,
@@ -21,7 +21,8 @@ import {
   FileSpreadsheet,
 } from 'lucide-react';
 import { usePlatform } from '../../context/PlatformContext';
-import { apiRequest, formatPaise } from '../../lib/apiClient';
+import { ApiError, apiRequest, formatPaise } from '../../lib/apiClient';
+import { useOnlineStatus } from '../PWAControls';
 
 interface TransactionRow {
   id: string;
@@ -95,17 +96,141 @@ const CATEGORY_SUGGESTIONS: Record<string, string[]> = {
   COMMITMENT: ['Supplier Credit Payment', 'Advance Deposit', 'Equipment EMI'],
 };
 
+interface BusinessLedgerCacheEntry {
+  transactions: TransactionRow[];
+  receivables: ReceivableRow[];
+  payables: PayableRow[];
+  dailyCloses: DailyCloseRow[];
+  cachedAt: string;
+}
+
+const businessLedgerMemoryCache = new Map<string, BusinessLedgerCacheEntry>();
+
+const OFFLINE_LEDGER_MESSAGE =
+  'You appear to be offline. Showing saved workspace data until your connection returns.';
+
+function getBusinessCacheKey(
+  userId: string | null | undefined,
+  businessId: string | null | undefined
+): string | null {
+  if (!businessId) return null;
+  return `samriddhi:v1:business-cache:${userId || 'anon'}:${businessId}`;
+}
+
+function readBusinessCache(cacheKey: string | null): BusinessLedgerCacheEntry | null {
+  if (!cacheKey) return null;
+  const inMemory = businessLedgerMemoryCache.get(cacheKey);
+  if (inMemory) return inMemory;
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(cacheKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<BusinessLedgerCacheEntry>;
+    if (
+      !Array.isArray(parsed.transactions) ||
+      !Array.isArray(parsed.receivables) ||
+      !Array.isArray(parsed.payables) ||
+      !Array.isArray(parsed.dailyCloses)
+    ) {
+      return null;
+    }
+    const entry: BusinessLedgerCacheEntry = {
+      transactions: parsed.transactions,
+      receivables: parsed.receivables,
+      payables: parsed.payables,
+      dailyCloses: parsed.dailyCloses,
+      cachedAt: typeof parsed.cachedAt === 'string' ? parsed.cachedAt : new Date().toISOString(),
+    };
+    businessLedgerMemoryCache.set(cacheKey, entry);
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+function writeBusinessCache(cacheKey: string | null, entry: BusinessLedgerCacheEntry): void {
+  if (!cacheKey) return;
+  businessLedgerMemoryCache.set(cacheKey, entry);
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(cacheKey, JSON.stringify(entry));
+  } catch {
+    // Ignore storage quota or private mode errors
+  }
+}
+
+function isNetworkOfflineError(err: unknown, isOnline: boolean): boolean {
+  if (!isOnline) return true;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+  if (err instanceof ApiError && err.code === 'NETWORK_OFFLINE') return true;
+  if (
+    err instanceof Error &&
+    /failed to fetch|networkerror|network request failed|load failed/i.test(err.message)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function getFriendlyErrorMessage(err: unknown, fallback: string, isOnline: boolean): string {
+  if (isNetworkOfflineError(err, isOnline)) {
+    return OFFLINE_LEDGER_MESSAGE;
+  }
+  if (err instanceof Error && err.message.trim()) {
+    return err.message;
+  }
+  return fallback;
+}
+
 export const VendorBusinessV1: React.FC = () => {
-  const { route, navigate, activeBusinessId, activeBusiness, vendor, dataRevision, bumpDataRevision } =
-    usePlatform();
+  const {
+    route,
+    navigate,
+    user,
+    activeBusinessId,
+    activeBusiness,
+    vendor,
+    dataRevision,
+    bumpDataRevision,
+  } = usePlatform();
+  const isOnline = useOnlineStatus();
+  const cacheKey = getBusinessCacheKey(user?.id, activeBusinessId);
+  const latestCacheKeyRef = useRef<string | null>(cacheKey);
+  latestCacheKeyRef.current = cacheKey;
+
+  const [initialCache] = useState<BusinessLedgerCacheEntry | null>(() =>
+    readBusinessCache(cacheKey)
+  );
+  const [prevCacheKey, setPrevCacheKey] = useState<string | null>(cacheKey);
+
   const [view, setView] = useState<CashbookView>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
-  const [transactions, setTransactions] = useState<TransactionRow[]>([]);
-  const [receivables, setReceivables] = useState<ReceivableRow[]>([]);
-  const [payables, setPayables] = useState<PayableRow[]>([]);
-  const [dailyCloses, setDailyCloses] = useState<DailyCloseRow[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [transactions, setTransactions] = useState<TransactionRow[]>(
+    () => initialCache?.transactions ?? []
+  );
+  const [receivables, setReceivables] = useState<ReceivableRow[]>(
+    () => initialCache?.receivables ?? []
+  );
+  const [payables, setPayables] = useState<PayableRow[]>(() => initialCache?.payables ?? []);
+  const [dailyCloses, setDailyCloses] = useState<DailyCloseRow[]>(
+    () => initialCache?.dailyCloses ?? []
+  );
+  const [loading, setLoading] = useState(() => Boolean(activeBusinessId));
+  const [syncStatus, setSyncStatus] = useState<'LIVE' | 'OFFLINE' | 'ERROR'>(() =>
+    isOnline ? 'LIVE' : 'OFFLINE'
+  );
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+
+  if (cacheKey !== prevCacheKey) {
+    setPrevCacheKey(cacheKey);
+    const nextCached = readBusinessCache(cacheKey);
+    setTransactions(nextCached?.transactions ?? []);
+    setReceivables(nextCached?.receivables ?? []);
+    setPayables(nextCached?.payables ?? []);
+    setDailyCloses(nextCached?.dailyCloses ?? []);
+    setLoading(Boolean(cacheKey));
+    setFeedback(null);
+  }
 
   // Guided 3-step Add Entry Modal
   const [showAddModal, setShowAddModal] = useState(
@@ -117,12 +242,12 @@ export const VendorBusinessV1: React.FC = () => {
   const [batchStockSpend, setBatchStockSpend] = useState('');
   const [batchSaving, setBatchSaving] = useState(false);
 
-  const closeAddModal = () => {
+  const closeAddModal = useCallback(() => {
     setShowAddModal(false);
     if (window.location.search.includes('action=add')) {
       navigate('/app/business');
     }
-  };
+  }, [navigate]);
 
   useEffect(() => {
     const queryStr = route.includes('?') ? route.slice(route.indexOf('?')) : window.location.search;
@@ -148,6 +273,17 @@ export const VendorBusinessV1: React.FC = () => {
   );
   const [submittingEntry, setSubmittingEntry] = useState(false);
 
+  useEffect(() => {
+    if (!showAddModal) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submittingEntry) {
+        closeAddModal();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showAddModal, submittingEntry, closeAddModal]);
+
   // New Payable inline form
   const [payableSupplier, setPayableSupplier] = useState('');
   const [payableCategory, setPayableCategory] = useState('Stock / Raw Materials');
@@ -163,34 +299,76 @@ export const VendorBusinessV1: React.FC = () => {
   const [savingClose, setSavingClose] = useState(false);
 
   const loadAll = useCallback(async () => {
-    if (!activeBusinessId) return;
+    if (!activeBusinessId) {
+      setLoading(false);
+      return;
+    }
+    const requestBusinessId = activeBusinessId;
+    const requestCacheKey = cacheKey;
+
+    if (!isOnline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      const cached = readBusinessCache(requestCacheKey);
+      if (cached && latestCacheKeyRef.current === requestCacheKey) {
+        setTransactions(cached.transactions);
+        setReceivables(cached.receivables);
+        setPayables(cached.payables);
+        setDailyCloses(cached.dailyCloses);
+      }
+      setSyncStatus('OFFLINE');
+      setFeedback({ tone: 'err', text: OFFLINE_LEDGER_MESSAGE });
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     try {
       const [txRes, recRes, payRes, dcRes] = await Promise.all([
         apiRequest<{ transactions: TransactionRow[] }>(
-          `/businesses/${activeBusinessId}/transactions`
+          `/businesses/${requestBusinessId}/transactions`
         ),
         apiRequest<{ receivables: ReceivableRow[] }>(
-          `/businesses/${activeBusinessId}/receivables`
+          `/businesses/${requestBusinessId}/receivables`
         ),
-        apiRequest<{ payables: PayableRow[] }>(`/businesses/${activeBusinessId}/payables`),
+        apiRequest<{ payables: PayableRow[] }>(`/businesses/${requestBusinessId}/payables`),
         apiRequest<{ dailyCloses: DailyCloseRow[] }>(
-          `/businesses/${activeBusinessId}/daily-close`
+          `/businesses/${requestBusinessId}/daily-close`
         ),
       ]);
+      if (latestCacheKeyRef.current !== requestCacheKey) return;
       setTransactions(txRes.transactions);
       setReceivables(recRes.receivables);
       setPayables(payRes.payables);
       setDailyCloses(dcRes.dailyCloses);
-    } catch (err) {
-      setFeedback({
-        tone: 'err',
-        text: err instanceof Error ? err.message : 'Failed to load business ledger.',
+      writeBusinessCache(requestCacheKey, {
+        transactions: txRes.transactions,
+        receivables: recRes.receivables,
+        payables: payRes.payables,
+        dailyCloses: dcRes.dailyCloses,
+        cachedAt: new Date().toISOString(),
       });
+      setSyncStatus('LIVE');
+      setFeedback((prev) => (prev?.tone === 'err' ? null : prev));
+    } catch (err) {
+      if (latestCacheKeyRef.current !== requestCacheKey) return;
+      if (isNetworkOfflineError(err, isOnline)) {
+        setSyncStatus('OFFLINE');
+        setFeedback({
+          tone: 'err',
+          text: OFFLINE_LEDGER_MESSAGE,
+        });
+      } else {
+        setSyncStatus('ERROR');
+        setFeedback({
+          tone: 'err',
+          text: getFriendlyErrorMessage(err, 'Failed to load business ledger.', isOnline),
+        });
+      }
     } finally {
-      setLoading(false);
+      if (latestCacheKeyRef.current === requestCacheKey) {
+        setLoading(false);
+      }
     }
-  }, [activeBusinessId]);
+  }, [activeBusinessId, cacheKey, isOnline]);
 
   useEffect(() => {
     void loadAll();
@@ -247,9 +425,10 @@ export const VendorBusinessV1: React.FC = () => {
       });
       bumpDataRevision();
     } catch (err) {
+      if (isNetworkOfflineError(err, isOnline)) setSyncStatus('OFFLINE');
       setFeedback({
         tone: 'err',
-        text: err instanceof Error ? err.message : 'Failed to save transaction.',
+        text: getFriendlyErrorMessage(err, 'Failed to save transaction.', isOnline),
       });
     } finally {
       setSubmittingEntry(false);
@@ -269,9 +448,10 @@ export const VendorBusinessV1: React.FC = () => {
       });
       bumpDataRevision();
     } catch (err) {
+      if (isNetworkOfflineError(err, isOnline)) setSyncStatus('OFFLINE');
       setFeedback({
         tone: 'err',
-        text: err instanceof Error ? err.message : 'Could not reverse entry.',
+        text: getFriendlyErrorMessage(err, 'Could not reverse entry.', isOnline),
       });
     }
   };
@@ -285,9 +465,10 @@ export const VendorBusinessV1: React.FC = () => {
       setFeedback({ tone: 'ok', text: `Credit receivable collected via ${mode}.` });
       bumpDataRevision();
     } catch (err) {
+      if (isNetworkOfflineError(err, isOnline)) setSyncStatus('OFFLINE');
       setFeedback({
         tone: 'err',
-        text: err instanceof Error ? err.message : 'Could not mark receivable collected.',
+        text: getFriendlyErrorMessage(err, 'Could not mark receivable collected.', isOnline),
       });
     }
   };
@@ -313,9 +494,10 @@ export const VendorBusinessV1: React.FC = () => {
       setFeedback({ tone: 'ok', text: 'Supplier payable added to commitments.' });
       bumpDataRevision();
     } catch (err) {
+      if (isNetworkOfflineError(err, isOnline)) setSyncStatus('OFFLINE');
       setFeedback({
         tone: 'err',
-        text: err instanceof Error ? err.message : 'Could not save payable.',
+        text: getFriendlyErrorMessage(err, 'Could not save payable.', isOnline),
       });
     }
   };
@@ -329,9 +511,10 @@ export const VendorBusinessV1: React.FC = () => {
       setFeedback({ tone: 'ok', text: 'Payable marked paid and posted to cashbook.' });
       bumpDataRevision();
     } catch (err) {
+      if (isNetworkOfflineError(err, isOnline)) setSyncStatus('OFFLINE');
       setFeedback({
         tone: 'err',
-        text: err instanceof Error ? err.message : 'Could not settle payable.',
+        text: getFriendlyErrorMessage(err, 'Could not settle payable.', isOnline),
       });
     }
   };
@@ -366,9 +549,10 @@ export const VendorBusinessV1: React.FC = () => {
       });
       bumpDataRevision();
     } catch (err) {
+      if (isNetworkOfflineError(err, isOnline)) setSyncStatus('OFFLINE');
       setFeedback({
         tone: 'err',
-        text: err instanceof Error ? err.message : 'Failed to save daily close.',
+        text: getFriendlyErrorMessage(err, 'Failed to save daily close.', isOnline),
       });
     } finally {
       setSavingClose(false);
@@ -502,6 +686,8 @@ export const VendorBusinessV1: React.FC = () => {
   ).length;
   const pendingReceivablesCount = receivables.filter((r) => r.status === 'PENDING').length;
   const openPayablesCount = payables.filter((p) => p.status === 'OPEN').length;
+  const isInitialHydrating = loading && transactions.length === 0;
+  const effectiveSyncStatus: 'LIVE' | 'OFFLINE' | 'ERROR' = !isOnline ? 'OFFLINE' : syncStatus;
 
   return (
     <div className="space-y-6 pb-6">
@@ -512,9 +698,29 @@ export const VendorBusinessV1: React.FC = () => {
             <h1 className="font-display text-2xl sm:text-[28px] font-extrabold text-on-surface tracking-tight leading-tight">
               Daily Cashbook &amp; Audit Register
             </h1>
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-status-confirmed-bg text-status-confirmed-text text-xs font-semibold whitespace-nowrap shrink-0">
-              <span className="w-2 h-2 rounded-full bg-primary-container animate-pulse" />
-              Live Sync Active
+            <span
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 ${
+                effectiveSyncStatus === 'OFFLINE'
+                  ? 'bg-status-reported-bg text-status-reported-text'
+                  : effectiveSyncStatus === 'ERROR'
+                    ? 'bg-status-shortfall-bg text-status-shortfall-text'
+                    : 'bg-status-confirmed-bg text-status-confirmed-text'
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  effectiveSyncStatus === 'OFFLINE'
+                    ? 'bg-status-reported-text'
+                    : effectiveSyncStatus === 'ERROR'
+                      ? 'bg-status-shortfall-text animate-pulse'
+                      : 'bg-primary-container animate-pulse'
+                }`}
+              />
+              {effectiveSyncStatus === 'OFFLINE'
+                ? 'Offline — Cached Data'
+                : effectiveSyncStatus === 'ERROR'
+                  ? 'Sync Retrying'
+                  : 'Live Sync Active'}
             </span>
           </div>
           <p className="text-sm text-on-surface-variant">
@@ -565,49 +771,56 @@ export const VendorBusinessV1: React.FC = () => {
             }
             setBatchSaving(true);
             const today = new Date().toISOString().slice(0, 10);
+            const batchStamp = Date.now();
             try {
               const ops: Promise<unknown>[] = [];
               if (upi > 0) {
                 ops.push(
-                  apiRequest(`/businesses/${activeBusinessId}/transactions`, {
+                  apiRequest('/transactions', {
                     method: 'POST',
                     body: {
+                      businessId: activeBusinessId,
                       entryDate: today,
                       type: 'INCOME',
                       paymentMode: 'UPI',
                       categoryName: 'Retail Counter Sales',
                       description: 'Daily Batch — UPI Counter Sales',
                       amountRupees: upi,
+                      idempotencyKey: `batch-${activeBusinessId.slice(0, 6)}-${batchStamp}-upi`,
                     },
                   })
                 );
               }
               if (cash > 0) {
                 ops.push(
-                  apiRequest(`/businesses/${activeBusinessId}/transactions`, {
+                  apiRequest('/transactions', {
                     method: 'POST',
                     body: {
+                      businessId: activeBusinessId,
                       entryDate: today,
                       type: 'INCOME',
                       paymentMode: 'CASH',
                       categoryName: 'Retail Counter Sales',
                       description: 'Daily Batch — Cash Counter Sales',
                       amountRupees: cash,
+                      idempotencyKey: `batch-${activeBusinessId.slice(0, 6)}-${batchStamp}-cash`,
                     },
                   })
                 );
               }
               if (stock > 0) {
                 ops.push(
-                  apiRequest(`/businesses/${activeBusinessId}/transactions`, {
+                  apiRequest('/transactions', {
                     method: 'POST',
                     body: {
+                      businessId: activeBusinessId,
                       entryDate: today,
                       type: 'BUSINESS_EXPENSE',
                       paymentMode: 'CASH',
                       categoryName: 'Stock / Raw Materials',
                       description: 'Daily Batch — Stock & Wholesale Spend',
                       amountRupees: stock,
+                      idempotencyKey: `batch-${activeBusinessId.slice(0, 6)}-${batchStamp}-stock`,
                     },
                   })
                 );
@@ -637,6 +850,7 @@ export const VendorBusinessV1: React.FC = () => {
             <input
               type="number"
               min={0}
+              step="0.01"
               value={batchUpiSales}
               onChange={(e) => setBatchUpiSales(e.target.value)}
               placeholder="0"
@@ -650,6 +864,7 @@ export const VendorBusinessV1: React.FC = () => {
             <input
               type="number"
               min={0}
+              step="0.01"
               value={batchCashSales}
               onChange={(e) => setBatchCashSales(e.target.value)}
               placeholder="0"
@@ -663,6 +878,7 @@ export const VendorBusinessV1: React.FC = () => {
             <input
               type="number"
               min={0}
+              step="0.01"
               value={batchStockSpend}
               onChange={(e) => setBatchStockSpend(e.target.value)}
               placeholder="0"
@@ -715,21 +931,32 @@ export const VendorBusinessV1: React.FC = () => {
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-outline block">
                     Gross Inflow
                   </span>
-                  <span className="text-xs text-on-surface-variant font-medium">
-                    {metrics.salesCount} earned sales logged
-                  </span>
+                  {isInitialHydrating ? (
+                    <span className="mt-1 inline-block h-3.5 w-28 rounded bg-surface-container-high animate-pulse" />
+                  ) : (
+                    <span className="text-xs text-on-surface-variant font-medium">
+                      {metrics.salesCount} earned sales logged
+                    </span>
+                  )}
                 </div>
               </div>
               <span className="px-2.5 py-1 rounded-full bg-status-confirmed-bg text-status-confirmed-text text-[11px] font-semibold whitespace-nowrap shrink-0">
                 Earned Only
               </span>
             </div>
-            <div className="flex items-baseline gap-2 mb-4">
-              <span className="font-display text-3xl sm:text-[34px] font-extrabold text-on-surface tracking-tight tabular-nums">
-                {formatPaise(metrics.grossInflowPaise)}
-              </span>
-              <span className="text-xs text-outline">no loan inflows</span>
-            </div>
+            {isInitialHydrating ? (
+              <div className="flex items-baseline gap-2.5 mb-4" aria-busy="true">
+                <span className="inline-block h-9 w-36 rounded-lg bg-surface-container-high animate-pulse" />
+                <span className="text-xs text-outline">Loading...</span>
+              </div>
+            ) : (
+              <div className="flex items-baseline gap-2 mb-4">
+                <span className="font-display text-3xl sm:text-[34px] font-extrabold text-on-surface tracking-tight tabular-nums">
+                  {formatPaise(metrics.grossInflowPaise)}
+                </span>
+                <span className="text-xs text-outline">no loan inflows</span>
+              </div>
+            )}
           </div>
 
           <div className="bg-surface rounded-xl p-3 flex flex-col gap-2 border border-outline-border/60">
@@ -738,28 +965,40 @@ export const VendorBusinessV1: React.FC = () => {
                 <span className="w-2.5 h-2.5 rounded-full bg-primary-container" />
                 UPI QR &amp; Bank
               </span>
-              <span className="font-semibold text-on-surface tabular-nums">
-                {formatPaise(metrics.upiDigitalTotal)}
-              </span>
+              {isInitialHydrating ? (
+                <span className="inline-block h-4 w-16 rounded bg-surface-container-high animate-pulse" />
+              ) : (
+                <span className="font-semibold text-on-surface tabular-nums">
+                  {formatPaise(metrics.upiDigitalTotal)}
+                </span>
+              )}
             </div>
             <div className="w-full bg-surface-container-high h-1.5 rounded-full overflow-hidden flex">
-              <div
-                className="bg-primary-container h-full transition-all duration-300"
-                style={{ width: `${metrics.upiPct}%` }}
-              />
-              <div
-                className="bg-secondary h-full transition-all duration-300"
-                style={{ width: `${metrics.cashPct}%` }}
-              />
+              {!isInitialHydrating && (
+                <>
+                  <div
+                    className="bg-primary-container h-full transition-all duration-300"
+                    style={{ width: `${metrics.upiPct}%` }}
+                  />
+                  <div
+                    className="bg-secondary h-full transition-all duration-300"
+                    style={{ width: `${metrics.cashPct}%` }}
+                  />
+                </>
+              )}
             </div>
             <div className="flex items-center justify-between text-xs">
               <span className="flex items-center gap-2 text-on-surface-variant">
                 <span className="w-2.5 h-2.5 rounded-full bg-secondary" />
                 Counter Physical Cash
               </span>
-              <span className="font-semibold text-on-surface tabular-nums">
-                {formatPaise(metrics.earnedCashPaise)}
-              </span>
+              {isInitialHydrating ? (
+                <span className="inline-block h-4 w-16 rounded bg-surface-container-high animate-pulse" />
+              ) : (
+                <span className="font-semibold text-on-surface tabular-nums">
+                  {formatPaise(metrics.earnedCashPaise)}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -777,47 +1016,76 @@ export const VendorBusinessV1: React.FC = () => {
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-outline block">
                     Total Outflow
                   </span>
-                  <span className="text-xs text-on-surface-variant font-medium">
-                    {metrics.outflowCount} expenses &amp; draws
-                  </span>
+                  {isInitialHydrating ? (
+                    <span className="mt-1 inline-block h-3.5 w-28 rounded bg-surface-container-high animate-pulse" />
+                  ) : (
+                    <span className="text-xs text-on-surface-variant font-medium">
+                      {metrics.outflowCount} expenses &amp; draws
+                    </span>
+                  )}
                 </div>
               </div>
-              <span className="px-2.5 py-1 rounded-full bg-status-reported-bg text-status-reported-text text-[11px] font-semibold whitespace-nowrap shrink-0">
-                {openPayablesCount} Open Payables
-              </span>
+              {isInitialHydrating ? (
+                <span className="px-2.5 py-1 rounded-full bg-surface-container-high text-on-surface-variant text-[11px] font-semibold whitespace-nowrap shrink-0 animate-pulse">
+                  Loading...
+                </span>
+              ) : (
+                <span className="px-2.5 py-1 rounded-full bg-status-reported-bg text-status-reported-text text-[11px] font-semibold whitespace-nowrap shrink-0">
+                  {openPayablesCount} Open Payables
+                </span>
+              )}
             </div>
-            <div className="flex items-baseline gap-2 mb-4">
-              <span className="font-display text-3xl sm:text-[34px] font-extrabold text-on-surface tracking-tight tabular-nums">
-                {formatPaise(metrics.totalOutflowPaise)}
-              </span>
-              <span className="text-xs text-outline">recorded</span>
-            </div>
+            {isInitialHydrating ? (
+              <div className="flex items-baseline gap-2.5 mb-4" aria-busy="true">
+                <span className="inline-block h-9 w-36 rounded-lg bg-surface-container-high animate-pulse" />
+                <span className="text-xs text-outline">Loading...</span>
+              </div>
+            ) : (
+              <div className="flex items-baseline gap-2 mb-4">
+                <span className="font-display text-3xl sm:text-[34px] font-extrabold text-on-surface tracking-tight tabular-nums">
+                  {formatPaise(metrics.totalOutflowPaise)}
+                </span>
+                <span className="text-xs text-outline">recorded</span>
+              </div>
+            )}
           </div>
 
           <div className="bg-surface rounded-xl p-3 flex flex-col gap-2 border border-outline-border/60 text-xs">
             <div className="flex items-center justify-between">
               <span className="text-on-surface-variant">Operating Expenses</span>
-              <span className="font-semibold text-on-surface tabular-nums">
-                {formatPaise(metrics.operatingOutflowPaise)}
-              </span>
+              {isInitialHydrating ? (
+                <span className="inline-block h-4 w-16 rounded bg-surface-container-high animate-pulse" />
+              ) : (
+                <span className="font-semibold text-on-surface tabular-nums">
+                  {formatPaise(metrics.operatingOutflowPaise)}
+                </span>
+              )}
             </div>
             <div className="flex items-center justify-between">
               <span className="text-on-surface-variant">Supplier Commitments</span>
-              <span className="font-semibold text-on-surface tabular-nums">
-                {formatPaise(metrics.commitmentOutflowPaise)}
-              </span>
+              {isInitialHydrating ? (
+                <span className="inline-block h-4 w-16 rounded bg-surface-container-high animate-pulse" />
+              ) : (
+                <span className="font-semibold text-on-surface tabular-nums">
+                  {formatPaise(metrics.commitmentOutflowPaise)}
+                </span>
+              )}
             </div>
             <div className="flex items-center justify-between">
               <span className="text-on-surface-variant flex items-center gap-1.5">
                 <Lock className="w-3.5 h-3.5 text-outline" />
                 Household Draw (Owner)
               </span>
-              <span className="font-semibold text-outline tabular-nums inline-flex items-center gap-1.5">
-                {formatPaise(metrics.householdDrawPaise)}
-                <span className="text-[10px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded bg-status-draft-bg text-status-draft-text">
-                  Private
+              {isInitialHydrating ? (
+                <span className="inline-block h-4 w-16 rounded bg-surface-container-high animate-pulse" />
+              ) : (
+                <span className="font-semibold text-outline tabular-nums inline-flex items-center gap-1.5">
+                  {formatPaise(metrics.householdDrawPaise)}
+                  <span className="text-[10px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded bg-status-draft-bg text-status-draft-text">
+                    Private
+                  </span>
                 </span>
-              </span>
+              )}
             </div>
           </div>
         </div>
@@ -844,16 +1112,29 @@ export const VendorBusinessV1: React.FC = () => {
               </div>
               <span className="px-2.5 py-1 rounded-full bg-midnight-container border border-midnight-border text-tertiary-soft text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>{metrics.availableCashPositionPaise >= 0 ? 'Surplus' : 'Deficit'}</span>
+                <span>
+                  {isInitialHydrating
+                    ? 'Loading...'
+                    : metrics.availableCashPositionPaise >= 0
+                      ? 'Surplus'
+                      : 'Deficit'}
+                </span>
               </span>
             </div>
 
-            <div className="flex items-baseline gap-2 mb-4">
-              <span className="font-display text-3xl sm:text-[34px] font-extrabold text-midnight-text-primary tracking-tight tabular-nums">
-                {formatPaise(metrics.availableCashPositionPaise)}
-              </span>
-              <span className="text-xs text-midnight-text-variant">retained cash</span>
-            </div>
+            {isInitialHydrating ? (
+              <div className="flex items-baseline gap-2.5 mb-4" aria-busy="true">
+                <span className="inline-block h-9 w-36 rounded-lg bg-midnight-border animate-pulse" />
+                <span className="text-xs text-midnight-text-variant">Loading...</span>
+              </div>
+            ) : (
+              <div className="flex items-baseline gap-2 mb-4">
+                <span className="font-display text-3xl sm:text-[34px] font-extrabold text-midnight-text-primary tracking-tight tabular-nums">
+                  {formatPaise(metrics.availableCashPositionPaise)}
+                </span>
+                <span className="text-xs text-midnight-text-variant">retained cash</span>
+              </div>
+            )}
           </div>
 
           <div className="relative z-10 rounded-xl p-3 flex flex-col gap-2.5 bg-midnight-container border border-midnight-border/80 text-xs">
@@ -862,9 +1143,13 @@ export const VendorBusinessV1: React.FC = () => {
                 <Banknote className="w-4 h-4 text-tertiary-soft shrink-0" />
                 Physical Drawer Float
               </span>
-              <span className="font-bold text-midnight-text-primary tabular-nums">
-                {formatPaise(Math.max(0, metrics.expectedCashDrawerPaise))}
-              </span>
+              {isInitialHydrating ? (
+                <span className="inline-block h-4 w-16 rounded bg-midnight-border animate-pulse" />
+              ) : (
+                <span className="font-bold text-midnight-text-primary tabular-nums">
+                  {formatPaise(Math.max(0, metrics.expectedCashDrawerPaise))}
+                </span>
+              )}
             </div>
             <div className="h-px bg-midnight-border w-full" />
             <div className="flex items-center justify-between gap-2">
@@ -872,9 +1157,13 @@ export const VendorBusinessV1: React.FC = () => {
                 <QrCode className="w-4 h-4 text-primary-fixed-dim shrink-0" />
                 Net Bank / UPI Ledger
               </span>
-              <span className="font-bold text-midnight-text-primary tabular-nums">
-                {formatPaise(metrics.digitalNetPaise)}
-              </span>
+              {isInitialHydrating ? (
+                <span className="inline-block h-4 w-16 rounded bg-midnight-border animate-pulse" />
+              ) : (
+                <span className="font-bold text-midnight-text-primary tabular-nums">
+                  {formatPaise(metrics.digitalNetPaise)}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -937,6 +1226,7 @@ export const VendorBusinessV1: React.FC = () => {
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search party, category, mode..."
+                  aria-label="Search ledger transactions"
                   className="w-full h-10 pl-10 pr-3.5 bg-surface border border-outline-border rounded-full text-xs text-on-surface placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-primary-container/30 focus:border-primary-container"
                 />
               </div>
@@ -946,7 +1236,7 @@ export const VendorBusinessV1: React.FC = () => {
           {/* VIEW A: HIGH-DENSITY LEDGER TABLE (ALL / UPI / CASH / EXPENSES) */}
           {(view === 'ALL' || view === 'UPI' || view === 'CASH' || view === 'EXPENSES') && (
             <div className="space-y-4">
-              {loading ? (
+              {isInitialHydrating ? (
                 <div className="py-10 text-center text-xs text-outline">Loading ledger...</div>
               ) : filteredTransactions.length === 0 ? (
                 <div className="py-10 text-center rounded-xl bg-surface border border-outline-border/60 text-xs text-on-surface-variant">
@@ -1101,8 +1391,20 @@ export const VendorBusinessV1: React.FC = () => {
                   Showing {filteredTransactions.length} entries · Reversal-safe immutable ledger
                   (loan disbursals isolated)
                 </span>
-                <span className="font-semibold text-status-confirmed-text">
-                  PostgreSQL Sync Active
+                <span
+                  className={`font-semibold ${
+                    effectiveSyncStatus === 'OFFLINE'
+                      ? 'text-status-reported-text'
+                      : effectiveSyncStatus === 'ERROR'
+                        ? 'text-status-shortfall-text'
+                        : 'text-status-confirmed-text'
+                  }`}
+                >
+                  {effectiveSyncStatus === 'OFFLINE'
+                    ? 'Offline Mode — Cached Ledger'
+                    : effectiveSyncStatus === 'ERROR'
+                      ? 'PostgreSQL Sync Paused'
+                      : 'PostgreSQL Sync Active'}
                 </span>
               </div>
             </div>
@@ -1426,28 +1728,47 @@ export const VendorBusinessV1: React.FC = () => {
             <div className="bg-surface rounded-xl p-3.5 space-y-2.5 border border-outline-border/60 text-xs">
               <div className="flex items-center justify-between">
                 <span className="text-on-surface-variant">Opening Float</span>
-                <span className="font-semibold text-on-surface tabular-nums">
-                  {formatPaise(metrics.openingCashPaise)}
-                </span>
+                {isInitialHydrating ? (
+                  <span className="inline-block h-4 w-16 rounded bg-surface-container-high animate-pulse" />
+                ) : (
+                  <span className="font-semibold text-on-surface tabular-nums">
+                    {formatPaise(metrics.openingCashPaise)}
+                  </span>
+                )}
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-on-surface-variant">Cash Counter Sales</span>
-                <span className="font-semibold text-status-confirmed-text tabular-nums">
-                  +{formatPaise(metrics.cashInflowsPaise)}
-                </span>
+                {isInitialHydrating ? (
+                  <span className="inline-block h-4 w-16 rounded bg-surface-container-high animate-pulse" />
+                ) : (
+                  <span className="font-semibold text-status-confirmed-text tabular-nums">
+                    +{formatPaise(metrics.cashInflowsPaise)}
+                  </span>
+                )}
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-on-surface-variant">Cash Outflows &amp; Draws</span>
-                <span className="font-semibold text-error-crimson tabular-nums">
-                  -{formatPaise(metrics.cashOutflowsPaise)}
-                </span>
+                {isInitialHydrating ? (
+                  <span className="inline-block h-4 w-16 rounded bg-surface-container-high animate-pulse" />
+                ) : (
+                  <span className="font-semibold text-error-crimson tabular-nums">
+                    -{formatPaise(metrics.cashOutflowsPaise)}
+                  </span>
+                )}
               </div>
               <div className="h-px bg-outline-border my-1" />
               <div className="flex items-center justify-between">
                 <span className="font-bold text-on-surface">Expected Drawer</span>
-                <span className="font-display text-base font-extrabold text-primary-container tabular-nums">
-                  {formatPaise(Math.max(0, metrics.expectedCashDrawerPaise))}
-                </span>
+                {isInitialHydrating ? (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-outline">
+                    <span className="inline-block h-5 w-16 rounded bg-surface-container-high animate-pulse" />
+                    <span>Loading...</span>
+                  </span>
+                ) : (
+                  <span className="font-display text-base font-extrabold text-primary-container tabular-nums">
+                    {formatPaise(Math.max(0, metrics.expectedCashDrawerPaise))}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -1500,7 +1821,7 @@ export const VendorBusinessV1: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <p className="text-xs font-bold text-on-surface">Household Firewall On</p>
-                <p className="text-[11px] text-outline truncate">
+                <p className="text-[11px] text-outline leading-snug whitespace-normal">
                   Personal draws masked from lenders
                 </p>
               </div>
@@ -1511,14 +1832,28 @@ export const VendorBusinessV1: React.FC = () => {
 
       {/* GUIDED 3-STEP ADD ENTRY MODAL */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-midnight-surface/55 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface-container-lowest border border-outline-border rounded-2xl max-w-lg w-full p-6 space-y-5 max-h-[92vh] overflow-y-auto shadow-2xl">
+        <div
+          className="fixed inset-0 z-50 bg-midnight-surface/55 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!submittingEntry) closeAddModal();
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="add-entry-modal-title"
+            className="bg-surface-container-lowest border border-outline-border rounded-2xl max-w-lg w-full p-6 space-y-5 max-h-[92vh] overflow-y-auto shadow-2xl"
+          >
             <div className="flex items-center justify-between pb-3.5 border-b border-outline-border">
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-primary-container">
                   Step {addStep} of 3 · Direct Ledger
                 </p>
-                <h3 className="font-display text-lg font-bold text-on-surface mt-0.5">
+                <h3
+                  id="add-entry-modal-title"
+                  className="font-display text-lg font-bold text-on-surface mt-0.5"
+                >
                   {addStep === 1
                     ? 'Choose Entry Type'
                     : addStep === 2
@@ -1528,8 +1863,11 @@ export const VendorBusinessV1: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={closeAddModal}
-                className="p-2 rounded-full text-outline hover:text-on-surface hover:bg-surface"
+                disabled={submittingEntry}
+                onClick={() => {
+                  if (!submittingEntry) closeAddModal();
+                }}
+                className="p-2 rounded-full text-outline hover:text-on-surface hover:bg-surface disabled:opacity-50"
                 aria-label="Close Add Entry modal"
               >
                 <X className="w-4 h-4" />

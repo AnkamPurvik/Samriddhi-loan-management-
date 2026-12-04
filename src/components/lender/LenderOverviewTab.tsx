@@ -122,7 +122,7 @@ export const LenderOverviewTab: React.FC<LenderOverviewTabProps> = ({
             <button
               type="button"
               onClick={() => onNavigateTab('/lender/reports')}
-              className="font-semibold text-primary-container hover:underline inline-flex items-center gap-0.5"
+              className="font-semibold text-primary-container hover:underline min-h-[44px] min-w-[44px] sm:min-h-0 px-2 -mr-2 inline-flex items-center justify-end gap-0.5"
             >
               PAR Report
               <ArrowRight className="w-3 h-3" />
@@ -151,7 +151,7 @@ export const LenderOverviewTab: React.FC<LenderOverviewTabProps> = ({
             <button
               type="button"
               onClick={() => onNavigateTab('/lender/applications')}
-              className="font-semibold text-primary-container hover:underline inline-flex items-center gap-0.5"
+              className="font-semibold text-primary-container hover:underline min-h-[44px] min-w-[44px] sm:min-h-0 px-2 -mr-2 inline-flex items-center justify-end gap-0.5"
             >
               Underwrite
               <ArrowRight className="w-3 h-3" />
@@ -183,7 +183,7 @@ export const LenderOverviewTab: React.FC<LenderOverviewTabProps> = ({
             <button
               type="button"
               onClick={() => onNavigateTab('/lender/reconciliation')}
-              className="font-semibold text-primary-container hover:underline inline-flex items-center gap-0.5"
+              className="font-semibold text-primary-container hover:underline min-h-[44px] min-w-[44px] sm:min-h-0 px-2 -mr-2 inline-flex items-center justify-end gap-0.5"
             >
               Resolve
               <ArrowRight className="w-3 h-3" />
@@ -335,7 +335,7 @@ export const LenderOverviewTab: React.FC<LenderOverviewTabProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigateTab('/lender/reconciliation')}
-                className="text-xs font-semibold text-primary-container hover:underline"
+                className="text-xs font-semibold text-primary-container hover:underline min-h-[44px] min-w-[44px] sm:min-h-0 px-2 -mr-2 inline-flex items-center justify-end"
               >
                 Full Queue
               </button>

@@ -123,10 +123,7 @@
   padding-top: env(safe-area-inset-top, 0px);
 }
 
-.cv-auto {
-  content-visibility: auto;
-  contain-intrinsic-size: 1px 640px;
-}
+/* .cv-auto no longer hides below-fold content before scroll */
 
 /* Cobalt Ledger — Motion Keyframes (compositor-only GPU properties) */
 @keyframes heroEntrance {

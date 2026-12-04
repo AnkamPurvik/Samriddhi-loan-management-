@@ -122,7 +122,7 @@ interface PlatformContextValue {
 const PlatformContext = createContext<PlatformContextValue | null>(null);
 
 export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [route, setRoute] = useState<string>(() => window.location.pathname || '/');
+  const [route, setRoute] = useState<string>(() => `${window.location.pathname || '/'}${window.location.search || ''}`);
   const [isLoadingSession, setIsLoadingSession] = useState<boolean>(false);
   const [isBootstrappingSession, setIsBootstrappingSession] = useState<boolean>(() => {
     const p = window.location.pathname || '/';
@@ -144,7 +144,8 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const usedFirebaseAuthRef = useRef<boolean>(false);
 
   const navigate = useCallback((path: string) => {
-    if (window.location.pathname !== path) {
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (currentUrl !== path) {
       window.history.pushState({}, '', path);
     }
     setRoute(path);
@@ -152,7 +153,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   useEffect(() => {
-    const onPop = () => setRoute(window.location.pathname || '/');
+    const onPop = () => setRoute(`${window.location.pathname || '/'}${window.location.search || ''}`);
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);

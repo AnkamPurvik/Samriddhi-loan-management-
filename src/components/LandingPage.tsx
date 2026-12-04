@@ -164,7 +164,7 @@ export const LandingPage: React.FC = () => {
               type="button"
               onClick={toggleLanguage}
               aria-label="Switch Language"
-              className="inline-flex items-center justify-center h-9 sm:h-10 px-2.5 sm:px-3.5 rounded-full bg-surface-container-low text-on-surface-variant hover:bg-surface-container hover:text-on-surface text-xs font-semibold transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] sm:h-10 px-2.5 sm:px-3.5 rounded-full bg-surface-container-low text-on-surface-variant hover:bg-surface-container hover:text-on-surface text-xs font-semibold transition-colors whitespace-nowrap"
             >
               <span className={lang === 'en' ? 'text-primary-container font-bold' : ''}>EN</span>
               <span className="mx-1 text-outline">/</span>
@@ -180,7 +180,7 @@ export const LandingPage: React.FC = () => {
             <button
               type="button"
               onClick={() => navigate('/signup')}
-              className="inline-flex items-center justify-center h-9 sm:h-11 px-3.5 sm:px-5 rounded-full bg-primary-container text-on-primary hover:bg-primary-deep text-xs sm:text-sm font-semibold shadow-sm shadow-primary-container/25 transition-all whitespace-nowrap"
+              className="inline-flex items-center justify-center min-h-[44px] sm:h-11 px-3.5 sm:px-5 rounded-full bg-primary-container text-on-primary hover:bg-primary-deep text-xs sm:text-sm font-semibold shadow-sm shadow-primary-container/25 transition-all whitespace-nowrap"
             >
               {lang === 'hi' ? 'खाता बनाएँ' : 'Create account'}
             </button>
@@ -188,7 +188,7 @@ export const LandingPage: React.FC = () => {
               type="button"
               onClick={() => navigate(isAuthenticated ? '/app/home' : '/login')}
               aria-label="Account Workspace"
-              className="w-9 h-9 rounded-full bg-primary flex items-center justify-center text-on-primary hover:bg-primary-deep transition-colors shrink-0"
+              className="w-11 h-11 sm:w-9 sm:h-9 rounded-full bg-primary flex items-center justify-center text-on-primary hover:bg-primary-deep transition-colors shrink-0"
             >
               <User className="w-4 h-4" />
             </button>
@@ -306,7 +306,7 @@ export const LandingPage: React.FC = () => {
                             type="button"
                             disabled={launchingRole !== null}
                             onClick={() => void handleLaunchDemo(item.id)}
-                            className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap ${
+                            className={`px-4 min-h-[44px] sm:min-h-[36px] py-2 sm:py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap ${
                               isActive
                                 ? 'bg-primary-container text-on-primary shadow-sm'
                                 : 'text-midnight-text-variant hover:text-midnight-text-primary hover:bg-midnight-container/60'
@@ -368,18 +368,18 @@ export const LandingPage: React.FC = () => {
                   >
                     <div
                       aria-hidden="true"
-                      className="pointer-events-none absolute -top-20 -right-20 w-64 h-64 rounded-full"
+                      className="pointer-events-none absolute inset-0"
                       style={{
                         background:
-                          'radial-gradient(circle, rgba(37,99,235,0.28) 0%, transparent 70%)',
+                          'radial-gradient(circle at 100% 0%, rgba(37,99,235,0.28) 0%, transparent 45%)',
                       }}
                     />
                     <div
                       aria-hidden="true"
-                      className="pointer-events-none absolute -bottom-20 -left-20 w-64 h-64 rounded-full"
+                      className="pointer-events-none absolute inset-0"
                       style={{
                         background:
-                          'radial-gradient(circle, rgba(113,42,226,0.24) 0%, transparent 70%)',
+                          'radial-gradient(circle at 0% 100%, rgba(113,42,226,0.24) 0%, transparent 45%)',
                       }}
                     />
 
@@ -506,8 +506,8 @@ export const LandingPage: React.FC = () => {
                         <p className="text-xs text-midnight-text-variant">
                           Repayment gap = max(0, Upcoming repayment &minus; Available cash)
                         </p>
-                        <div className="px-3 py-1.5 rounded-lg bg-midnight-surface text-sm font-semibold text-midnight-text-primary tabular-nums flex items-center justify-between gap-2 border border-midnight-border/50">
-                          <span className="truncate">Upcoming ₹6,000 &rarr; Available ₹8,000</span>
+                        <div className="px-3 py-1.5 rounded-lg bg-midnight-surface text-sm font-semibold text-midnight-text-primary tabular-nums flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border border-midnight-border/50">
+                          <span className="text-xs sm:text-sm whitespace-normal">Upcoming ₹6,000 &rarr; Available ₹8,000</span>
                           <span className="text-primary-fixed shrink-0">Gap: ₹0</span>
                         </div>
                       </div>
@@ -531,7 +531,7 @@ export const LandingPage: React.FC = () => {
         </section>
 
         {/* SECTION 2: PROBLEM STRIP */}
-        <section id="problem" className="cv-auto w-full bg-surface py-16 sm:py-20">
+        <section id="problem" className="w-full bg-surface py-16 sm:py-20">
           <div className="max-w-7xl mx-auto px-4 sm:px-8 flex flex-col gap-10">
             <div className="max-w-3xl flex flex-col gap-2">
               <span className="text-xs font-semibold text-primary uppercase tracking-wider">
@@ -649,7 +649,7 @@ export const LandingPage: React.FC = () => {
         </section>
 
         {/* SECTION 3: HOW IT WORKS */}
-        <section id="two-sided" className="cv-auto w-full bg-surface-container-low py-16 sm:py-20">
+        <section id="two-sided" className="w-full bg-surface-container-low py-16 sm:py-20">
           <div className="max-w-7xl mx-auto px-4 sm:px-8 flex flex-col gap-10">
             <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
               <div className="max-w-2xl flex flex-col gap-2">
@@ -857,7 +857,7 @@ export const LandingPage: React.FC = () => {
         </section>
 
         {/* SECTION 4: BORROWERS' BILL OF RIGHTS + SMART DISCLOSURE MOCK */}
-        <section id="bill-of-rights" className="cv-auto w-full bg-surface py-16 sm:py-20">
+        <section id="bill-of-rights" className="w-full bg-surface py-16 sm:py-20">
           <div className="max-w-7xl mx-auto px-4 sm:px-8 flex flex-col gap-10">
             <div className="max-w-3xl flex flex-col gap-2">
               <span className="text-xs font-semibold text-primary uppercase tracking-wider">
@@ -979,7 +979,7 @@ export const LandingPage: React.FC = () => {
         </section>
 
         {/* SECTION 5: TRUST & PRIVACY */}
-        <section id="trust-privacy" className="cv-auto w-full bg-surface-container-low py-16 sm:py-20">
+        <section id="trust-privacy" className="w-full bg-surface-container-low py-16 sm:py-20">
           <div className="max-w-7xl mx-auto px-4 sm:px-8 flex flex-col gap-10">
             <div className="max-w-3xl flex flex-col gap-2">
               <span className="text-xs font-semibold text-secondary uppercase tracking-wider">
@@ -1159,7 +1159,7 @@ export const LandingPage: React.FC = () => {
         </section>
 
         {/* SECTION 6: FINAL CTA BAND */}
-        <section className="cv-auto w-full bg-gradient-to-r from-primary-container to-primary-deep py-14 sm:py-16">
+        <section className="w-full bg-gradient-to-r from-primary-container to-primary-deep py-14 sm:py-16">
           <div className="max-w-7xl mx-auto px-4 sm:px-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
             <div className="max-w-2xl">
               <h2 className="font-display text-3xl sm:text-[38px] leading-tight font-extrabold text-on-primary">
@@ -1192,7 +1192,7 @@ export const LandingPage: React.FC = () => {
       </main>
 
       {/* MIDNIGHT SAPPHIRE FOOTER */}
-      <footer className="cv-auto w-full bg-midnight-surface text-midnight-text-primary">
+      <footer className="w-full bg-midnight-surface text-midnight-text-primary">
         <div className="max-w-7xl mx-auto px-4 sm:px-8 py-12 flex flex-col gap-6">
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
             <div className="flex items-center gap-3">
@@ -1203,31 +1203,31 @@ export const LandingPage: React.FC = () => {
                 Samriddhi Protocol
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-6 text-xs text-midnight-text-variant">
-              <a href="#trust-privacy" className="hover:text-midnight-text-primary transition-colors">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-xs text-midnight-text-variant">
+              <a href="#trust-privacy" className="min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 inline-flex items-center justify-center sm:justify-start hover:text-midnight-text-primary transition-colors">
                 Privacy Policy
               </a>
-              <a href="#bill-of-rights" className="hover:text-midnight-text-primary transition-colors">
+              <a href="#bill-of-rights" className="min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 inline-flex items-center justify-center sm:justify-start hover:text-midnight-text-primary transition-colors">
                 Fair Lending Charter
               </a>
               <button
                 type="button"
                 onClick={() => navigate('/login')}
-                className="hover:text-midnight-text-primary transition-colors"
+                className="min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 inline-flex items-center justify-center sm:justify-start hover:text-midnight-text-primary transition-colors"
               >
                 Sign in
               </button>
               <button
                 type="button"
                 onClick={() => navigate('/signup')}
-                className="hover:text-midnight-text-primary transition-colors"
+                className="min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 inline-flex items-center justify-center sm:justify-start hover:text-midnight-text-primary transition-colors"
               >
                 Create account
               </button>
               <button
                 type="button"
                 onClick={() => navigate('/admin/login')}
-                className="hover:text-midnight-text-primary transition-colors"
+                className="min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 inline-flex items-center justify-center sm:justify-start hover:text-midnight-text-primary transition-colors"
               >
                 Admin portal
               </button>

@@ -40,12 +40,24 @@ export async function apiRequest<T>(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(`/api/v1${path}`, {
-    method: options?.method || 'GET',
-    headers,
-    credentials: 'include',
-    body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`/api/v1${path}`, {
+      method: options?.method || 'GET',
+      headers,
+      credentials: 'include',
+      body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  } catch (err) {
+    if (err instanceof TypeError || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      throw new ApiError(
+        'You appear to be offline. Showing saved workspace data until your connection returns.',
+        0,
+        'NETWORK_OFFLINE'
+      );
+    }
+    throw err;
+  }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {

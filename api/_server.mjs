@@ -5367,62 +5367,101 @@ var init_cashbookAndPlans = __esm({
         }
         const amountPaise = rupeesToPaise(input.amountRupees);
         const isHouseholdDraw = input.type === "HOUSEHOLD_DRAW";
-        const createdTx = await db.transaction(async (tx) => {
-          const [inserted] = await tx.insert(transactions).values({
-            businessId: input.businessId,
-            vendorId: biz.vendorId,
-            entryDate: input.entryDate,
-            type: input.type,
-            paymentMode: input.paymentMode,
-            categoryName: input.categoryName,
-            description: input.description,
-            amountPaise,
-            isHouseholdDraw,
-            provenance: input.paymentMode === "UPI" ? "CONFIRMED" : "MANUAL",
-            anomalyNote: input.anomalyNote || null,
-            idempotencyKey: input.idempotencyKey || null,
-            status: "POSTED"
-          }).returning();
-          if (input.type === "INCOME" && input.paymentMode === "CREDIT" && input.creditCustomerName) {
-            await tx.insert(receivables).values({
+        let result;
+        try {
+          result = await db.transaction(async (tx) => {
+            const values = {
               businessId: input.businessId,
-              customerName: input.creditCustomerName,
-              invoiceRef: `CR-${inserted.id.slice(0, 6).toUpperCase()}`,
-              amountPaise,
-              expectedDate: input.creditExpectedDate || input.entryDate,
-              status: "PENDING"
-            });
-          }
-          await tx.insert(auditLogs).values({
-            actorUserId: req.authUser.id,
-            actorName: req.authUser.fullName,
-            actorRole: req.authUser.role,
-            action: "TRANSACTION_POSTED",
-            entityType: "TRANSACTION",
-            entityId: inserted.id,
-            metadata: {
-              businessId: input.businessId,
+              vendorId: biz.vendorId,
+              entryDate: input.entryDate,
               type: input.type,
+              paymentMode: input.paymentMode,
+              categoryName: input.categoryName,
+              description: input.description,
               amountPaise,
-              paymentMode: input.paymentMode
+              isHouseholdDraw,
+              provenance: input.paymentMode === "UPI" ? "CONFIRMED" : "MANUAL",
+              anomalyNote: input.anomalyNote || null,
+              idempotencyKey: input.idempotencyKey || null,
+              status: "POSTED"
+            };
+            const insertedRows = input.idempotencyKey ? await tx.insert(transactions).values(values).onConflictDoNothing({
+              target: [transactions.businessId, transactions.idempotencyKey]
+            }).returning() : await tx.insert(transactions).values(values).returning();
+            if (insertedRows.length === 0) {
+              if (input.idempotencyKey) {
+                const existing = await tx.select().from(transactions).where(
+                  and5(
+                    eq9(transactions.businessId, input.businessId),
+                    eq9(transactions.idempotencyKey, input.idempotencyKey)
+                  )
+                ).limit(1);
+                if (existing.length > 0) {
+                  return { transaction: existing[0], deduplicated: true };
+                }
+              }
+              throw new Error("Failed to insert transaction.");
             }
+            const inserted = insertedRows[0];
+            if (input.type === "INCOME" && input.paymentMode === "CREDIT" && input.creditCustomerName) {
+              await tx.insert(receivables).values({
+                businessId: input.businessId,
+                customerName: input.creditCustomerName,
+                invoiceRef: `CR-${inserted.id.slice(0, 6).toUpperCase()}`,
+                amountPaise,
+                expectedDate: input.creditExpectedDate || input.entryDate,
+                status: "PENDING"
+              });
+            }
+            await tx.insert(auditLogs).values({
+              actorUserId: req.authUser.id,
+              actorName: req.authUser.fullName,
+              actorRole: req.authUser.role,
+              action: "TRANSACTION_POSTED",
+              entityType: "TRANSACTION",
+              entityId: inserted.id,
+              metadata: {
+                businessId: input.businessId,
+                type: input.type,
+                amountPaise,
+                paymentMode: input.paymentMode
+              }
+            });
+            await tx.insert(outboxEvents).values({
+              eventType: "TRANSACTION_RECORDED",
+              aggregateType: "TRANSACTION",
+              aggregateId: inserted.id,
+              payload: {
+                businessId: input.businessId,
+                transactionId: inserted.id,
+                type: input.type,
+                amountPaise
+              },
+              state: "PENDING"
+            });
+            return { transaction: inserted, deduplicated: false };
           });
-          await tx.insert(outboxEvents).values({
-            eventType: "TRANSACTION_RECORDED",
-            aggregateType: "TRANSACTION",
-            aggregateId: inserted.id,
-            payload: {
-              businessId: input.businessId,
-              transactionId: inserted.id,
-              type: input.type,
-              amountPaise
-            },
-            state: "PENDING"
-          });
-          return inserted;
-        });
+        } catch (txErr) {
+          const errObj = txErr;
+          const pgCode = errObj?.code ?? errObj?.cause?.code;
+          if (pgCode === "23505" && input.idempotencyKey) {
+            const existing = await db.select().from(transactions).where(
+              and5(
+                eq9(transactions.businessId, input.businessId),
+                eq9(transactions.idempotencyKey, input.idempotencyKey)
+              )
+            ).limit(1);
+            if (existing.length > 0) {
+              return res.status(200).json({ transaction: existing[0], deduplicated: true });
+            }
+          }
+          throw txErr;
+        }
+        if (result.deduplicated) {
+          return res.status(200).json({ transaction: result.transaction, deduplicated: true });
+        }
         await triggerOutboxProcessing();
-        return res.status(201).json({ transaction: createdTx });
+        return res.status(201).json({ transaction: result.transaction });
       } catch (err) {
         console.error("POST /transactions error:", err);
         return res.status(500).json({ error: "Failed to save transaction." });
