@@ -773,59 +773,52 @@ export const VendorBusinessV1: React.FC = () => {
             const today = new Date().toISOString().slice(0, 10);
             const batchStamp = Date.now();
             try {
-              const ops: Promise<unknown>[] = [];
+              const entries: Array<{
+                entryDate: string;
+                type: 'INCOME' | 'BUSINESS_EXPENSE';
+                paymentMode: 'UPI' | 'CASH';
+                categoryName: string;
+                description: string;
+                amountRupees: number;
+                idempotencyKey: string;
+              }> = [];
               if (upi > 0) {
-                ops.push(
-                  apiRequest('/transactions', {
-                    method: 'POST',
-                    body: {
-                      businessId: activeBusinessId,
-                      entryDate: today,
-                      type: 'INCOME',
-                      paymentMode: 'UPI',
-                      categoryName: 'Retail Counter Sales',
-                      description: 'Daily Batch — UPI Counter Sales',
-                      amountRupees: upi,
-                      idempotencyKey: `batch-${activeBusinessId.slice(0, 6)}-${batchStamp}-upi`,
-                    },
-                  })
-                );
+                entries.push({
+                  entryDate: today,
+                  type: 'INCOME',
+                  paymentMode: 'UPI',
+                  categoryName: 'Retail Counter Sales',
+                  description: 'Daily Batch — UPI Counter Sales',
+                  amountRupees: upi,
+                  idempotencyKey: `batch-${activeBusinessId.slice(0, 6)}-${batchStamp}-upi`,
+                });
               }
               if (cash > 0) {
-                ops.push(
-                  apiRequest('/transactions', {
-                    method: 'POST',
-                    body: {
-                      businessId: activeBusinessId,
-                      entryDate: today,
-                      type: 'INCOME',
-                      paymentMode: 'CASH',
-                      categoryName: 'Retail Counter Sales',
-                      description: 'Daily Batch — Cash Counter Sales',
-                      amountRupees: cash,
-                      idempotencyKey: `batch-${activeBusinessId.slice(0, 6)}-${batchStamp}-cash`,
-                    },
-                  })
-                );
+                entries.push({
+                  entryDate: today,
+                  type: 'INCOME',
+                  paymentMode: 'CASH',
+                  categoryName: 'Retail Counter Sales',
+                  description: 'Daily Batch — Cash Counter Sales',
+                  amountRupees: cash,
+                  idempotencyKey: `batch-${activeBusinessId.slice(0, 6)}-${batchStamp}-cash`,
+                });
               }
               if (stock > 0) {
-                ops.push(
-                  apiRequest('/transactions', {
-                    method: 'POST',
-                    body: {
-                      businessId: activeBusinessId,
-                      entryDate: today,
-                      type: 'BUSINESS_EXPENSE',
-                      paymentMode: 'CASH',
-                      categoryName: 'Stock / Raw Materials',
-                      description: 'Daily Batch — Stock & Wholesale Spend',
-                      amountRupees: stock,
-                      idempotencyKey: `batch-${activeBusinessId.slice(0, 6)}-${batchStamp}-stock`,
-                    },
-                  })
-                );
+                entries.push({
+                  entryDate: today,
+                  type: 'BUSINESS_EXPENSE',
+                  paymentMode: 'CASH',
+                  categoryName: 'Stock / Raw Materials',
+                  description: 'Daily Batch — Stock & Wholesale Spend',
+                  amountRupees: stock,
+                  idempotencyKey: `batch-${activeBusinessId.slice(0, 6)}-${batchStamp}-stock`,
+                });
               }
-              await Promise.all(ops);
+              await apiRequest('/transactions/batch', {
+                method: 'POST',
+                body: { businessId: activeBusinessId, entries },
+              });
               setBatchUpiSales('');
               setBatchCashSales('');
               setBatchStockSpend('');

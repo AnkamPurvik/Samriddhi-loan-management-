@@ -175,6 +175,116 @@ const createTxSchema = z.object({
   creditExpectedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
 
+const batchTxEntrySchema = createTxSchema.omit({ businessId: true });
+const createBatchTxSchema = z.object({
+  businessId: z.string().uuid(),
+  entries: z.array(batchTxEntrySchema).min(1).max(10),
+});
+
+type SingleTxInput = z.infer<typeof createTxSchema>;
+
+/**
+ * Inserts one ledger transaction plus audit_log, outbox_event, and optional credit
+ * receivable inside an active database transaction, deduplicating cleanly on idempotencyKey.
+ */
+async function insertSingleTransactionInTx(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  bizVendorId: string,
+  authUser: NonNullable<AuthedRequest['authUser']>,
+  input: SingleTxInput
+): Promise<{ transaction: typeof transactions.$inferSelect; deduplicated: boolean }> {
+  const amountPaise = rupeesToPaise(input.amountRupees);
+  const isHouseholdDraw = input.type === 'HOUSEHOLD_DRAW';
+
+  const values = {
+    businessId: input.businessId,
+    vendorId: bizVendorId,
+    entryDate: input.entryDate,
+    type: input.type,
+    paymentMode: input.paymentMode,
+    categoryName: input.categoryName,
+    description: input.description,
+    amountPaise,
+    isHouseholdDraw,
+    provenance: input.paymentMode === 'UPI' ? 'CONFIRMED' : 'MANUAL',
+    anomalyNote: input.anomalyNote || null,
+    idempotencyKey: input.idempotencyKey || null,
+    status: 'POSTED',
+  };
+
+  const insertedRows = input.idempotencyKey
+    ? await tx
+        .insert(transactions)
+        .values(values)
+        .onConflictDoNothing({
+          target: [transactions.businessId, transactions.idempotencyKey],
+        })
+        .returning()
+    : await tx.insert(transactions).values(values).returning();
+
+  if (insertedRows.length === 0) {
+    if (input.idempotencyKey) {
+      const existing = await tx
+        .select()
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.businessId, input.businessId),
+            eq(transactions.idempotencyKey, input.idempotencyKey)
+          )
+        )
+        .limit(1);
+      if (existing.length > 0) {
+        return { transaction: existing[0], deduplicated: true };
+      }
+    }
+    throw new Error('Failed to insert transaction.');
+  }
+
+  const inserted = insertedRows[0];
+
+  if (input.type === 'INCOME' && input.paymentMode === 'CREDIT' && input.creditCustomerName) {
+    await tx.insert(receivables).values({
+      businessId: input.businessId,
+      customerName: input.creditCustomerName,
+      invoiceRef: `CR-${inserted.id.slice(0, 6).toUpperCase()}`,
+      amountPaise,
+      expectedDate: input.creditExpectedDate || input.entryDate,
+      status: 'PENDING',
+    });
+  }
+
+  await tx.insert(auditLogs).values({
+    actorUserId: authUser.id,
+    actorName: authUser.fullName,
+    actorRole: authUser.role,
+    action: 'TRANSACTION_POSTED',
+    entityType: 'TRANSACTION',
+    entityId: inserted.id,
+    metadata: {
+      businessId: input.businessId,
+      type: input.type,
+      amountPaise,
+      paymentMode: input.paymentMode,
+    },
+  });
+
+  await tx.insert(outboxEvents).values({
+    eventType: 'TRANSACTION_RECORDED',
+    aggregateType: 'TRANSACTION',
+    aggregateId: inserted.id,
+    payload: {
+      businessId: input.businessId,
+      transactionId: inserted.id,
+      type: input.type,
+      amountPaise,
+    },
+    state: 'PENDING',
+  });
+
+  return { transaction: inserted, deduplicated: false };
+}
+
 cashbookAndPlansRouter.post('/transactions', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const parsed = createTxSchema.safeParse(req.body);
@@ -215,101 +325,12 @@ cashbookAndPlansRouter.post('/transactions', requireAuth, async (req: AuthedRequ
       }
     }
 
-    const amountPaise = rupeesToPaise(input.amountRupees);
-    const isHouseholdDraw = input.type === 'HOUSEHOLD_DRAW';
-
     // ATOMIC DB TRANSACTION: transaction + audit_log + outbox_event (+ optional credit receivable)
     let result: { transaction: typeof transactions.$inferSelect; deduplicated: boolean };
     try {
-      result = await db.transaction(async (tx) => {
-        const values = {
-          businessId: input.businessId,
-          vendorId: biz.vendorId,
-          entryDate: input.entryDate,
-          type: input.type,
-          paymentMode: input.paymentMode,
-          categoryName: input.categoryName,
-          description: input.description,
-          amountPaise,
-          isHouseholdDraw,
-          provenance: input.paymentMode === 'UPI' ? 'CONFIRMED' : 'MANUAL',
-          anomalyNote: input.anomalyNote || null,
-          idempotencyKey: input.idempotencyKey || null,
-          status: 'POSTED',
-        };
-
-        const insertedRows = input.idempotencyKey
-          ? await tx
-              .insert(transactions)
-              .values(values)
-              .onConflictDoNothing({
-                target: [transactions.businessId, transactions.idempotencyKey],
-              })
-              .returning()
-          : await tx.insert(transactions).values(values).returning();
-
-        if (insertedRows.length === 0) {
-          if (input.idempotencyKey) {
-            const existing = await tx
-              .select()
-              .from(transactions)
-              .where(
-                and(
-                  eq(transactions.businessId, input.businessId),
-                  eq(transactions.idempotencyKey, input.idempotencyKey)
-                )
-              )
-              .limit(1);
-            if (existing.length > 0) {
-              return { transaction: existing[0], deduplicated: true };
-            }
-          }
-          throw new Error('Failed to insert transaction.');
-        }
-
-        const inserted = insertedRows[0];
-
-        if (input.type === 'INCOME' && input.paymentMode === 'CREDIT' && input.creditCustomerName) {
-          await tx.insert(receivables).values({
-            businessId: input.businessId,
-            customerName: input.creditCustomerName,
-            invoiceRef: `CR-${inserted.id.slice(0, 6).toUpperCase()}`,
-            amountPaise,
-            expectedDate: input.creditExpectedDate || input.entryDate,
-            status: 'PENDING',
-          });
-        }
-
-        await tx.insert(auditLogs).values({
-          actorUserId: req.authUser!.id,
-          actorName: req.authUser!.fullName,
-          actorRole: req.authUser!.role,
-          action: 'TRANSACTION_POSTED',
-          entityType: 'TRANSACTION',
-          entityId: inserted.id,
-          metadata: {
-            businessId: input.businessId,
-            type: input.type,
-            amountPaise,
-            paymentMode: input.paymentMode,
-          },
-        });
-
-        await tx.insert(outboxEvents).values({
-          eventType: 'TRANSACTION_RECORDED',
-          aggregateType: 'TRANSACTION',
-          aggregateId: inserted.id,
-          payload: {
-            businessId: input.businessId,
-            transactionId: inserted.id,
-            type: input.type,
-            amountPaise,
-          },
-          state: 'PENDING',
-        });
-
-        return { transaction: inserted, deduplicated: false };
-      });
+      result = await db.transaction((tx) =>
+        insertSingleTransactionInTx(tx, biz.vendorId, req.authUser!, input)
+      );
     } catch (txErr: unknown) {
       const errObj = txErr as { code?: string; cause?: { code?: string } } | null;
       const pgCode = errObj?.code ?? errObj?.cause?.code;
@@ -342,6 +363,60 @@ cashbookAndPlansRouter.post('/transactions', requireAuth, async (req: AuthedRequ
   } catch (err) {
     console.error('POST /transactions error:', err);
     return res.status(500).json({ error: 'Failed to save transaction.' });
+  }
+});
+
+// 3b. POST /api/v1/transactions/batch (Atomic single-request batch post for Fast Daily Sheet)
+cashbookAndPlansRouter.post('/transactions/batch', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const parsed = createBatchTxSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: 'Validation failed: Provide a valid businessId and 1 to 10 valid counter entries.',
+        issues: parsed.error.issues,
+      });
+    }
+
+    const { businessId, entries } = parsed.data;
+    const hasAccess = await assertBusinessAccess(req.authUser!.id, businessId);
+    if (!hasAccess) {
+      return res.status(403).json({ error: 'Forbidden: Business ownership check failed.' });
+    }
+
+    const [biz] = await db
+      .select()
+      .from(businesses)
+      .where(eq(businesses.id, businessId))
+      .limit(1);
+    if (!biz) return res.status(404).json({ error: 'Business not found.' });
+
+    const results = await db.transaction(async (tx) => {
+      const items: Array<{ transaction: typeof transactions.$inferSelect; deduplicated: boolean }> =
+        [];
+      for (const entry of entries) {
+        items.push(
+          await insertSingleTransactionInTx(tx, biz.vendorId, req.authUser!, {
+            ...entry,
+            businessId,
+          })
+        );
+      }
+      return items;
+    });
+
+    const createdAny = results.some((r) => !r.deduplicated);
+    if (createdAny) {
+      await triggerOutboxProcessing();
+    }
+
+    return res.status(createdAny ? 201 : 200).json({
+      transactions: results.map((r) => r.transaction),
+      count: results.length,
+      deduplicated: !createdAny,
+    });
+  } catch (err) {
+    console.error('POST /transactions/batch error:', err);
+    return res.status(500).json({ error: 'Failed to save batch transactions.' });
   }
 });
 
