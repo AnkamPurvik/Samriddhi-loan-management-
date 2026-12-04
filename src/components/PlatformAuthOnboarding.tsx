@@ -2,16 +2,19 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  AtSign,
   Calendar,
   CalendarClock,
   Check,
   CheckCircle2,
+  Eye,
   EyeOff,
   FileText,
   Info,
   KeyRound,
   Landmark,
   Lock,
+  Mail,
   MessageSquare,
   Phone,
   Pill,
@@ -69,18 +72,36 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
     loginWithDemoRole,
     loginWithGoogle,
     loginWithAdminKey,
+    loginWithCredentials,
+    signupWithCredentials,
     applyAuthSession,
     refreshSession,
   } = usePlatform();
 
   const [mode, setMode] = useState<'auth' | 'wizard' | 'admin-login'>(
-    initialMode === 'onboarding' || initialMode === 'signup'
+    initialMode === 'onboarding'
       ? 'wizard'
       : initialMode === 'admin-login'
         ? 'admin-login'
         : 'auth'
   );
+  const [authMethod, setAuthMethod] = useState<'credentials' | 'otp' | 'google'>('credentials');
+  const [credMode, setCredMode] = useState<'login' | 'signup'>(
+    initialMode === 'signup' ? 'signup' : 'login'
+  );
   const [selectedRole, setSelectedRole] = useState<'VENDOR' | 'LENDER_OFFICER'>('VENDOR');
+  const [loginIdentifier, setLoginIdentifier] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  // Credential Signup state (clean-slate: zero dummy values)
+  const [signupFullName, setSignupFullName] = useState('');
+  const [signupUsername, setSignupUsername] = useState('');
+  const [signupEmail, setSignupEmail] = useState('');
+  const [signupPassword, setSignupPassword] = useState('');
+  const [signupConfirmPassword, setSignupConfirmPassword] = useState('');
+  const [signupMobile, setSignupMobile] = useState('');
+
   const [adminEmail, setAdminEmail] = useState('');
   const [adminAccessKey, setAdminAccessKey] = useState('');
   const [lang, setLang] = useState<'en' | 'hi'>(() =>
@@ -107,6 +128,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
   const [mobile, setMobile] = useState('');
   const [otpRequested, setOtpRequested] = useState(false);
   const [simulatedOtp, setSimulatedOtp] = useState<string | null>(null);
+  const [otpChallengeToken, setOtpChallengeToken] = useState<string | null>(null);
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [countdown, setCountdown] = useState(24);
   const otpInputRefs = useRef<Array<HTMLInputElement | null>>([]);
@@ -150,16 +172,23 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
 
   useEffect(() => {
     setMode(
-      initialMode === 'onboarding' || initialMode === 'signup'
+      initialMode === 'onboarding'
         ? 'wizard'
         : initialMode === 'admin-login'
           ? 'admin-login'
           : 'auth'
     );
+    if (initialMode === 'signup') {
+      setCredMode('signup');
+      setAuthMethod('credentials');
+    } else if (initialMode === 'login') {
+      setCredMode('login');
+    }
     if (initialMode === 'onboarding' && user) {
+      if (user.fullName && user.fullName !== 'New Vendor' && !fullName) {
+        setFullName(user.fullName);
+      }
       setStep(businesses.length > 0 ? 4 : 2);
-    } else if (initialMode === 'signup') {
-      setStep(1);
     }
     setErrorMsg(null);
   }, [initialMode, user, businesses.length]);
@@ -213,25 +242,33 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
     }
   };
 
-  const normalizedMobile = () => {
-    const raw = mobile.trim();
-    return raw.startsWith('+') ? raw : `+91 ${raw}`;
+  const normalizedMobile = (rawInput = mobile) => {
+    const cleaned = rawInput.trim().replace(/[\s()-]+/g, '');
+    if (/^[6-9]\d{9}$/.test(cleaned)) return `+91${cleaned}`;
+    if (/^91[6-9]\d{9}$/.test(cleaned)) return `+${cleaned}`;
+    if (/^0[6-9]\d{9}$/.test(cleaned)) return `+91${cleaned.slice(1)}`;
+    return cleaned.startsWith('+') ? cleaned : `+91${cleaned}`;
   };
 
   const handleRegisterMobile = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setErrorMsg(null);
-    if (mobile.trim().length < 8) {
-      setErrorMsg('Please enter a valid mobile number.');
+    const digitsCount = mobile.replace(/\D/g, '').length;
+    if (digitsCount < 10) {
+      setErrorMsg('Please enter a valid 10-digit mobile number.');
       return;
     }
     setBusy(true);
     try {
-      const res = await apiRequest<{ simulatedOtpCode: string }>('/auth/register', {
-        method: 'POST',
-        body: { mobile: normalizedMobile() },
-      });
+      const res = await apiRequest<{ simulatedOtpCode: string; otpChallengeToken?: string }>(
+        '/auth/register',
+        {
+          method: 'POST',
+          body: { mobile: normalizedMobile() },
+        }
+      );
       setSimulatedOtp(res.simulatedOtpCode);
+      setOtpChallengeToken(res.otpChallengeToken || null);
       const padded = res.simulatedOtpCode.padEnd(6, '').slice(0, 6).split('');
       setOtpDigits(padded);
       setOtpRequested(true);
@@ -258,7 +295,11 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
     try {
       const payload = await apiRequest<SessionPayload>('/auth/verify-otp', {
         method: 'POST',
-        body: { mobile: normalizedMobile(), code: otpValue.trim() },
+        body: {
+          mobile: normalizedMobile(),
+          code: otpValue.trim(),
+          otpChallengeToken: otpChallengeToken || undefined,
+        },
       });
       if (payload.vendor?.onboardingStatus === 'COMPLETED' && payload.businesses.length > 0) {
         applyAuthSession(payload, '/app/home');
@@ -268,6 +309,65 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Invalid verification code.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCredentialLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    if (!loginIdentifier.trim() || !loginPassword) {
+      setErrorMsg('Enter your email or username and password.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await loginWithCredentials(loginIdentifier.trim(), loginPassword);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Sign-in failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCredentialSignupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    if (signupFullName.trim().length < 2) {
+      setErrorMsg('Please enter your full name.');
+      return;
+    }
+    if (!/^[a-z0-9_.-]{3,32}$/.test(signupUsername.trim().toLowerCase())) {
+      setErrorMsg(
+        'Username must be 3–32 characters using lowercase letters, numbers, "_", ".", or "-".'
+      );
+      return;
+    }
+    if (!signupEmail.trim().includes('@')) {
+      setErrorMsg('Please enter a valid email address.');
+      return;
+    }
+    if (signupPassword.length < 8 || !/[A-Za-z]/.test(signupPassword) || !/\d/.test(signupPassword)) {
+      setErrorMsg('Password must be at least 8 characters and include a letter and a number.');
+      return;
+    }
+    if (signupPassword !== signupConfirmPassword) {
+      setErrorMsg('Passwords do not match.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await signupWithCredentials({
+        fullName: signupFullName.trim(),
+        username: signupUsername.trim().toLowerCase(),
+        email: signupEmail.trim().toLowerCase(),
+        password: signupPassword,
+        mobile: signupMobile.trim() ? normalizedMobile(signupMobile) : '',
+        role: selectedRole,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not create account.');
     } finally {
       setBusy(false);
     }
@@ -648,39 +748,45 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
               <div>
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-status-confirmed-bg text-status-confirmed-text text-xs font-semibold mb-3">
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Role-Based Workspace Access</span>
+                  <span>Multi-Method Workspace Access</span>
                 </div>
                 <h1 className="font-display text-2xl sm:text-[28px] font-extrabold text-on-surface tracking-tight">
-                  Sign in to Samriddhi
+                  {authMethod === 'credentials' && credMode === 'signup'
+                    ? 'Create your Samriddhi account'
+                    : 'Sign in to Samriddhi'}
                 </h1>
                 <p className="text-sm text-on-surface-variant mt-1.5 leading-relaxed">
-                  Choose your workspace role and authenticate with Google Sign-In or launch the
-                  Mobile OTP onboarding wizard.
+                  Sign in or register using Email &amp; Username + Password, Mobile OTP, or Google
+                  SSO.
                 </p>
 
-                {/* Role Segmented Control (Public Workspace Roles Only) */}
-                <div className="grid grid-cols-2 gap-1.5 p-1 bg-surface-container-low rounded-full mt-6">
+                {/* Primary Auth Method Switcher */}
+                <div className="grid grid-cols-3 gap-1.5 p-1 bg-surface-container-low rounded-full mt-5">
                   {(
                     [
-                      { id: 'VENDOR', label: 'Vendor PWA', icon: Store },
-                      { id: 'LENDER_OFFICER', label: 'Lender Desk', icon: Landmark },
+                      { id: 'credentials', label: 'Email / Password', icon: Mail },
+                      { id: 'otp', label: 'Mobile + OTP', icon: Smartphone },
+                      { id: 'google', label: 'Google SSO', icon: UserCheck },
                     ] as const
-                  ).map((r) => {
-                    const Icon = r.icon;
-                    const active = selectedRole === r.id;
+                  ).map((m) => {
+                    const Icon = m.icon;
+                    const active = authMethod === m.id;
                     return (
                       <button
-                        key={r.id}
+                        key={m.id}
                         type="button"
-                        onClick={() => setSelectedRole(r.id)}
-                        className={`flex items-center justify-center gap-1.5 h-11 px-3 rounded-full text-xs font-semibold transition-all ${
+                        onClick={() => {
+                          setAuthMethod(m.id);
+                          setErrorMsg(null);
+                        }}
+                        className={`flex items-center justify-center gap-1.5 h-10 px-2.5 rounded-full text-xs font-semibold transition-all ${
                           active
                             ? 'bg-primary-container text-on-primary shadow-sm'
                             : 'text-on-surface-variant hover:text-on-surface'
                         }`}
                       >
                         <Icon className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{r.label}</span>
+                        <span className="truncate">{m.label}</span>
                       </button>
                     );
                   })}
@@ -695,58 +801,435 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                   </div>
                 )}
 
-                <div className="space-y-3.5 mt-6">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={async () => {
-                      setErrorMsg(null);
-                      setBusy(true);
-                      try {
-                        await loginWithGoogle(selectedRole);
-                      } catch (err) {
-                        const msg =
-                          err instanceof Error
-                            ? err.message
-                            : 'Google Sign-In popup closed or failed.';
-                        setErrorMsg(
-                          msg.includes('unauthorized-domain')
-                            ? `Google Sign-In needs "${window.location.hostname}" added under Firebase Console -> Authentication -> Settings -> Authorized domains.`
-                            : msg
-                        );
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                    className="w-full h-12 rounded-full bg-primary-container hover:bg-primary-deep text-on-primary font-semibold text-sm px-5 transition-all shadow-md shadow-primary-container/25 flex items-center justify-center gap-2"
-                  >
-                    <UserCheck className="w-4 h-4" />
-                    <span>
-                      Continue with Google ({selectedRole === 'VENDOR' ? 'Vendor' : 'Lender'})
-                    </span>
-                  </button>
+                {/* TAB 1: EMAIL / USERNAME + PASSWORD */}
+                {authMethod === 'credentials' && (
+                  <div className="mt-5 space-y-4">
+                    <div className="inline-flex rounded-full bg-surface-container-low p-1 border border-outline-border/60">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCredMode('login');
+                          setErrorMsg(null);
+                        }}
+                        className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-colors ${
+                          credMode === 'login'
+                            ? 'bg-surface-container-lowest text-on-surface shadow-xs'
+                            : 'text-on-surface-variant hover:text-on-surface'
+                        }`}
+                      >
+                        Sign In
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCredMode('signup');
+                          setErrorMsg(null);
+                        }}
+                        className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-colors ${
+                          credMode === 'signup'
+                            ? 'bg-surface-container-lowest text-on-surface shadow-xs'
+                            : 'text-on-surface-variant hover:text-on-surface'
+                        }`}
+                      >
+                        Create Account
+                      </button>
+                    </div>
 
-                  <div className="relative py-2 flex items-center">
-                    <div className="flex-1 border-t border-outline-border" />
-                    <span className="px-3 text-xs text-on-surface-variant">
-                      or shopkeeper mobile onboarding
-                    </span>
-                    <div className="flex-1 border-t border-outline-border" />
+                    {credMode === 'login' ? (
+                      <form onSubmit={handleCredentialLoginSubmit} className="space-y-3.5">
+                        <div>
+                          <label
+                            htmlFor="login-identifier"
+                            className="block text-xs font-semibold text-on-surface-variant mb-1.5"
+                          >
+                            Email or Username
+                          </label>
+                          <div className="relative flex items-center">
+                            <AtSign className="w-4 h-4 text-outline absolute left-3.5 pointer-events-none" />
+                            <input
+                              id="login-identifier"
+                              name="identifier"
+                              type="text"
+                              autoComplete="username"
+                              required
+                              value={loginIdentifier}
+                              onChange={(e) => setLoginIdentifier(e.target.value)}
+                              placeholder="you@store.com or username"
+                              className="w-full h-11 rounded-xl border border-outline-border bg-surface-container-low pl-10 pr-3.5 text-sm text-on-surface focus:outline-none focus:border-primary-container"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="login-password"
+                            className="block text-xs font-semibold text-on-surface-variant mb-1.5"
+                          >
+                            Password
+                          </label>
+                          <div className="relative flex items-center">
+                            <Lock className="w-4 h-4 text-outline absolute left-3.5 pointer-events-none" />
+                            <input
+                              id="login-password"
+                              name="password"
+                              type={showPassword ? 'text' : 'password'}
+                              autoComplete="current-password"
+                              required
+                              value={loginPassword}
+                              onChange={(e) => setLoginPassword(e.target.value)}
+                              placeholder="Enter your password"
+                              className="w-full h-11 rounded-xl border border-outline-border bg-surface-container-low pl-10 pr-10 text-sm text-on-surface focus:outline-none focus:border-primary-container"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowPassword((s) => !s)}
+                              aria-label={showPassword ? 'Hide password' : 'Show password'}
+                              className="absolute right-3 text-on-surface-variant hover:text-on-surface"
+                            >
+                              {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            </button>
+                          </div>
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={busy}
+                          className="w-full h-12 rounded-full bg-primary-container hover:bg-primary-deep text-on-primary font-semibold text-sm px-5 transition-all shadow-md shadow-primary-container/25 flex items-center justify-center gap-2"
+                        >
+                          <span>{busy ? 'Signing in...' : 'Sign In with Password'}</span>
+                          <ArrowRight className="w-4 h-4" />
+                        </button>
+                      </form>
+                    ) : (
+                      <form onSubmit={handleCredentialSignupSubmit} className="space-y-3">
+                        {/* Role Selector for New Account */}
+                        <div className="grid grid-cols-2 gap-1.5 p-1 bg-surface-container-low rounded-full">
+                          {(
+                            [
+                              { id: 'VENDOR', label: 'Vendor PWA', icon: Store },
+                              { id: 'LENDER_OFFICER', label: 'Lender Desk', icon: Landmark },
+                            ] as const
+                          ).map((r) => {
+                            const Icon = r.icon;
+                            const active = selectedRole === r.id;
+                            return (
+                              <button
+                                key={r.id}
+                                type="button"
+                                onClick={() => setSelectedRole(r.id)}
+                                className={`flex items-center justify-center gap-1.5 h-9 px-3 rounded-full text-xs font-semibold transition-all ${
+                                  active
+                                    ? 'bg-primary-container text-on-primary shadow-xs'
+                                    : 'text-on-surface-variant hover:text-on-surface'
+                                }`}
+                              >
+                                <Icon className="w-3.5 h-3.5 shrink-0" />
+                                <span>{r.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label
+                              htmlFor="signup-fullname"
+                              className="block text-xs font-semibold text-on-surface-variant mb-1"
+                            >
+                              Full Name
+                            </label>
+                            <input
+                              id="signup-fullname"
+                              name="fullName"
+                              type="text"
+                              autoComplete="name"
+                              required
+                              value={signupFullName}
+                              onChange={(e) => setSignupFullName(e.target.value)}
+                              placeholder="Your full name"
+                              className="w-full h-10 rounded-xl border border-outline-border bg-surface-container-low px-3 text-sm text-on-surface focus:outline-none focus:border-primary-container"
+                            />
+                          </div>
+                          <div>
+                            <label
+                              htmlFor="signup-username"
+                              className="block text-xs font-semibold text-on-surface-variant mb-1"
+                            >
+                              Username
+                            </label>
+                            <input
+                              id="signup-username"
+                              name="username"
+                              type="text"
+                              autoComplete="username"
+                              required
+                              value={signupUsername}
+                              onChange={(e) => setSignupUsername(e.target.value)}
+                              placeholder="e.g., ananya.store"
+                              className="w-full h-10 rounded-xl border border-outline-border bg-surface-container-low px-3 text-sm text-on-surface focus:outline-none focus:border-primary-container"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label
+                              htmlFor="signup-email"
+                              className="block text-xs font-semibold text-on-surface-variant mb-1"
+                            >
+                              Email Address
+                            </label>
+                            <input
+                              id="signup-email"
+                              name="email"
+                              type="email"
+                              autoComplete="email"
+                              required
+                              value={signupEmail}
+                              onChange={(e) => setSignupEmail(e.target.value)}
+                              placeholder="you@domain.com"
+                              className="w-full h-10 rounded-xl border border-outline-border bg-surface-container-low px-3 text-sm text-on-surface focus:outline-none focus:border-primary-container"
+                            />
+                          </div>
+                          <div>
+                            <label
+                              htmlFor="signup-mobile"
+                              className="block text-xs font-semibold text-on-surface-variant mb-1"
+                            >
+                              Mobile (Optional)
+                            </label>
+                            <input
+                              id="signup-mobile"
+                              name="mobile"
+                              type="tel"
+                              autoComplete="tel"
+                              value={signupMobile}
+                              onChange={(e) => setSignupMobile(e.target.value)}
+                              placeholder="+91 9876543210"
+                              className="w-full h-10 rounded-xl border border-outline-border bg-surface-container-low px-3 text-sm text-on-surface focus:outline-none focus:border-primary-container"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label
+                              htmlFor="signup-password"
+                              className="block text-xs font-semibold text-on-surface-variant mb-1"
+                            >
+                              Password (8+ chars, letter + number)
+                            </label>
+                            <div className="relative flex items-center">
+                              <input
+                                id="signup-password"
+                                name="password"
+                                type={showPassword ? 'text' : 'password'}
+                                autoComplete="new-password"
+                                required
+                                value={signupPassword}
+                                onChange={(e) => setSignupPassword(e.target.value)}
+                                placeholder="Create password"
+                                className="w-full h-10 rounded-xl border border-outline-border bg-surface-container-low px-3 pr-9 text-sm text-on-surface focus:outline-none focus:border-primary-container"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowPassword((s) => !s)}
+                                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                                className="absolute right-2.5 text-on-surface-variant hover:text-on-surface"
+                              >
+                                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                              </button>
+                            </div>
+                          </div>
+                          <div>
+                            <label
+                              htmlFor="signup-confirm"
+                              className="block text-xs font-semibold text-on-surface-variant mb-1"
+                            >
+                              Confirm Password
+                            </label>
+                            <input
+                              id="signup-confirm"
+                              name="confirmPassword"
+                              type={showPassword ? 'text' : 'password'}
+                              autoComplete="new-password"
+                              required
+                              value={signupConfirmPassword}
+                              onChange={(e) => setSignupConfirmPassword(e.target.value)}
+                              placeholder="Re-enter password"
+                              className="w-full h-10 rounded-xl border border-outline-border bg-surface-container-low px-3 text-sm text-on-surface focus:outline-none focus:border-primary-container"
+                            />
+                          </div>
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={busy}
+                          className="w-full h-11 rounded-full bg-primary-container hover:bg-primary-deep text-on-primary font-semibold text-sm px-5 transition-all shadow-md shadow-primary-container/25 flex items-center justify-center gap-2"
+                        >
+                          <span>{busy ? 'Creating Account...' : 'Create Clean-Slate Account'}</span>
+                          <ArrowRight className="w-4 h-4" />
+                        </button>
+                      </form>
+                    )}
                   </div>
+                )}
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('wizard');
-                      setStep(1);
-                      setErrorMsg(null);
-                    }}
-                    className="w-full h-12 rounded-full border border-outline-border bg-surface-container-lowest hover:bg-surface-container-low text-on-surface font-semibold text-sm px-5 transition-colors flex items-center justify-center gap-2"
-                  >
-                    <Smartphone className="w-4 h-4 text-primary-container" />
-                    <span>Register / Sign in with Mobile + OTP Wizard</span>
-                  </button>
-                </div>
+                {/* TAB 2: MOBILE + OTP DIRECT SIGN-IN OR ONBOARDING WIZARD */}
+                {authMethod === 'otp' && (
+                  <form onSubmit={handleVerifyOtp} className="mt-5 space-y-4">
+                    <div>
+                      <label
+                        htmlFor="auth-otp-mobile"
+                        className="block text-xs font-semibold text-on-surface-variant mb-1.5"
+                      >
+                        Registered or New Mobile Number
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <div className="h-11 px-3 rounded-xl bg-surface-container-low border border-outline-border flex items-center text-xs font-bold tabular-nums">
+                          +91
+                        </div>
+                        <input
+                          id="auth-otp-mobile"
+                          name="mobile"
+                          type="tel"
+                          autoComplete="tel"
+                          required
+                          value={mobile}
+                          onChange={(e) => {
+                            setMobile(e.target.value);
+                            if (otpRequested) setOtpRequested(false);
+                          }}
+                          placeholder="9876543210"
+                          className="flex-1 h-11 rounded-xl border border-outline-border bg-surface-container-low px-3.5 text-sm font-semibold tabular-nums text-on-surface focus:outline-none focus:border-primary-container"
+                        />
+                      </div>
+                    </div>
+
+                    {otpRequested && (
+                      <div className="rounded-xl bg-surface p-3.5 border border-outline-border space-y-3">
+                        {simulatedOtp && (
+                          <div className="px-3 py-2 rounded-lg bg-status-confirmed-bg flex items-center justify-between text-xs">
+                            <span className="font-medium text-status-confirmed-text">
+                              Simulated OTP:
+                            </span>
+                            <span className="font-bold text-primary-container tabular-nums tracking-widest">
+                              {simulatedOtp}
+                            </span>
+                          </div>
+                        )}
+                        <div className="grid grid-cols-6 gap-2">
+                          {otpDigits.map((digit, idx) => (
+                            <input
+                              key={idx}
+                              ref={(el) => {
+                                otpInputRefs.current[idx] = el;
+                              }}
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={6}
+                              aria-label={`Auth OTP digit ${idx + 1}`}
+                              value={digit}
+                              onChange={(e) => handleOtpDigitChange(idx, e.target.value)}
+                              onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                              className="h-12 w-full rounded-xl bg-surface-container-lowest border border-outline-border text-center font-display text-xl font-extrabold tabular-nums text-on-surface focus:outline-none focus:ring-2 focus:ring-primary-container"
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex flex-col sm:flex-row gap-2.5">
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="flex-1 h-11 rounded-full bg-primary-container hover:bg-primary-deep text-on-primary font-semibold text-sm px-5 flex items-center justify-center gap-2 shadow-md shadow-primary-container/25"
+                      >
+                        <Smartphone className="w-4 h-4" />
+                        <span>
+                          {busy
+                            ? 'Please wait...'
+                            : otpRequested
+                              ? 'Verify OTP & Continue'
+                              : 'Send 6-Digit OTP'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('wizard');
+                          setStep(1);
+                          setErrorMsg(null);
+                        }}
+                        className="h-11 px-4 rounded-full border border-outline-border bg-surface-container-lowest hover:bg-surface-container-low text-xs font-semibold text-on-surface"
+                      >
+                        Full 5-Step Wizard
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {/* TAB 3: GOOGLE SSO */}
+                {authMethod === 'google' && (
+                  <div className="mt-5 space-y-4">
+                    <div className="grid grid-cols-2 gap-1.5 p-1 bg-surface-container-low rounded-full">
+                      {(
+                        [
+                          { id: 'VENDOR', label: 'Vendor PWA', icon: Store },
+                          { id: 'LENDER_OFFICER', label: 'Lender Desk', icon: Landmark },
+                        ] as const
+                      ).map((r) => {
+                        const Icon = r.icon;
+                        const active = selectedRole === r.id;
+                        return (
+                          <button
+                            key={r.id}
+                            type="button"
+                            onClick={() => setSelectedRole(r.id)}
+                            className={`flex items-center justify-center gap-1.5 h-10 px-3 rounded-full text-xs font-semibold transition-all ${
+                              active
+                                ? 'bg-primary-container text-on-primary shadow-sm'
+                                : 'text-on-surface-variant hover:text-on-surface'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">{r.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setErrorMsg(null);
+                        setBusy(true);
+                        try {
+                          await loginWithGoogle(selectedRole);
+                        } catch (err) {
+                          const msg =
+                            err instanceof Error
+                              ? err.message
+                              : 'Google Sign-In popup closed or failed.';
+                          setErrorMsg(
+                            msg.includes('unauthorized-domain')
+                              ? `Google Sign-In needs "${window.location.hostname}" added under Firebase Console -> Authentication -> Settings -> Authorized domains.`
+                              : msg
+                          );
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="w-full h-12 rounded-full bg-primary-container hover:bg-primary-deep text-on-primary font-semibold text-sm px-5 transition-all shadow-md shadow-primary-container/25 flex items-center justify-center gap-2"
+                    >
+                      <UserCheck className="w-4 h-4" />
+                      <span>
+                        Continue with Google ({selectedRole === 'VENDOR' ? 'Vendor' : 'Lender'})
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="pt-4 border-t border-outline-border/70 flex flex-wrap items-center justify-between gap-2 text-xs text-on-surface-variant">

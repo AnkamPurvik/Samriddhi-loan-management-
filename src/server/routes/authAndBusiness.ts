@@ -1,7 +1,7 @@
 import express from 'express';
 const { Router } = express;
 import { z } from 'zod';
-import { eq, desc, and, inArray } from 'drizzle-orm';
+import { eq, desc, and, inArray, or } from 'drizzle-orm';
 import crypto from 'crypto';
 import { db } from '../../db/index.ts';
 import {
@@ -38,6 +38,19 @@ import {
   verifyAdminAccessKey,
   normalizeAdminEmail,
 } from '../services/adminAccess.ts';
+import {
+  USERNAME_REGEX,
+  buildMobileLookupCandidates,
+  extractOtpChallengeToken,
+  hashPassword,
+  issueOtpChallengeToken,
+  normalizeEmail,
+  normalizeMobileNumber,
+  normalizeUsername,
+  setOtpChallengeCookie,
+  verifyOtpChallengeToken,
+  verifyPassword,
+} from '../services/passwordAuth.ts';
 import { serverResponseCache } from '../services/responseCache.ts';
 import { DEMO_MOBILES, ensureDemoDataSeeded } from '../services/seedService.ts';
 import { rupeesToPaise } from '../engine/financialEngine.ts';
@@ -86,6 +99,7 @@ async function buildSessionPayload(userId: string) {
   return {
     user: {
       id: user.id,
+      username: user.username || null,
       email: user.email,
       mobile: user.mobile,
       fullName: user.fullName,
@@ -117,23 +131,33 @@ authAndBusinessRouter.post('/auth/register', async (req, res) => {
     if (!parsed.success) {
       return res.status(400).json({ error: 'Valid mobile number is required.' });
     }
-    const mobile = parsed.data.mobile;
+    const digitsOnly = parsed.data.mobile.replace(/\D/g, '');
+    if (digitsOnly.length < 10) {
+      return res.status(400).json({ error: 'Please enter a valid 10-digit mobile number.' });
+    }
+    const canonicalMobile = normalizeMobileNumber(parsed.data.mobile);
+    const lookupList = buildMobileLookupCandidates(parsed.data.mobile);
+
     const otpCode = String(crypto.randomInt(100000, 999999));
-    const codeHash = await hashOtpCode(mobile, otpCode);
+    const codeHash = await hashOtpCode(canonicalMobile, otpCode);
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
     await db.insert(otpVerifications).values({
-      mobile,
+      mobile: canonicalMobile,
       codeHash,
       demoCodePreview: otpCode,
       expiresAt,
     });
 
     // Ensure pending user record exists
-    const existing = await db.select().from(users).where(eq(users.mobile, mobile)).limit(1);
+    const existing = await db
+      .select()
+      .from(users)
+      .where(inArray(users.mobile, lookupList))
+      .limit(1);
     if (existing.length === 0) {
       await db.insert(users).values({
-        mobile,
+        mobile: canonicalMobile,
         fullName: 'New Vendor',
         role: 'VENDOR',
         status: 'PENDING_VERIFICATION',
@@ -141,11 +165,16 @@ authAndBusinessRouter.post('/auth/register', async (req, res) => {
       });
     }
 
+    // Issue stateless HMAC OTP challenge token so multi-container serverless deploys verify reliably
+    const otpChallengeToken = await issueOtpChallengeToken(canonicalMobile, codeHash);
+    setOtpChallengeCookie(req, res, otpChallengeToken);
+
     return res.status(201).json({
       status: 'OTP_SENT',
-      mobile,
+      mobile: canonicalMobile,
       // MVP simulated OTP provider adapter returns preview code so user can verify seamlessly
       simulatedOtpCode: otpCode,
+      otpChallengeToken,
       expiresInSeconds: 600,
     });
   } catch (err) {
@@ -158,6 +187,7 @@ authAndBusinessRouter.post('/auth/register', async (req, res) => {
 const verifyOtpSchema = z.object({
   mobile: z.string().trim().min(8).max(20),
   code: z.string().trim().length(6),
+  otpChallengeToken: z.string().optional(),
 });
 
 authAndBusinessRouter.post('/auth/verify-otp', async (req, res) => {
@@ -166,35 +196,61 @@ authAndBusinessRouter.post('/auth/verify-otp', async (req, res) => {
     if (!parsed.success) {
       return res.status(400).json({ error: 'Mobile number and 6-digit OTP code are required.' });
     }
-    const { mobile, code } = parsed.data;
-    const expectedHash = await hashOtpCode(mobile, code);
+    const { mobile, code, otpChallengeToken } = parsed.data;
+    const canonicalMobile = normalizeMobileNumber(mobile);
+    const lookupList = buildMobileLookupCandidates(mobile);
+    const expectedHash = await hashOtpCode(canonicalMobile, code);
 
     const otpRows = await db
       .select()
       .from(otpVerifications)
-      .where(eq(otpVerifications.mobile, mobile))
+      .where(inArray(otpVerifications.mobile, lookupList))
       .orderBy(desc(otpVerifications.createdAt))
       .limit(1);
 
     const latestOtp = otpRows[0];
-    if (!latestOtp || latestOtp.expiresAt.getTime() < Date.now()) {
-      return res.status(400).json({ error: 'OTP expired or not found. Please request a new code.' });
-    }
-    if (latestOtp.codeHash !== expectedHash) {
-      return res.status(401).json({ error: 'Invalid verification code.' });
+    let verifiedViaDb = false;
+
+    if (latestOtp && latestOtp.expiresAt.getTime() >= Date.now()) {
+      const legacyHash =
+        latestOtp.mobile !== canonicalMobile ? await hashOtpCode(latestOtp.mobile, code) : null;
+      if (latestOtp.codeHash === expectedHash || (legacyHash && latestOtp.codeHash === legacyHash)) {
+        verifiedViaDb = true;
+      } else {
+        return res.status(401).json({ error: 'Invalid verification code.' });
+      }
+    } else {
+      // Serverless multi-container fallback via HMAC-signed challenge cookie/token
+      const challengeToken = extractOtpChallengeToken(req, otpChallengeToken);
+      const challengeOk =
+        challengeToken &&
+        (await verifyOtpChallengeToken(challengeToken, canonicalMobile, expectedHash));
+      if (!challengeOk) {
+        return res.status(latestOtp ? 400 : 401).json({
+          error: latestOtp
+            ? 'OTP expired. Please request a new code.'
+            : 'Invalid or expired OTP session. Please request a new code.',
+        });
+      }
     }
 
-    await db
-      .update(otpVerifications)
-      .set({ verifiedAt: new Date() })
-      .where(eq(otpVerifications.id, latestOtp.id));
+    if (verifiedViaDb && latestOtp) {
+      await db
+        .update(otpVerifications)
+        .set({ verifiedAt: new Date() })
+        .where(eq(otpVerifications.id, latestOtp.id));
+    }
 
-    let [user] = await db.select().from(users).where(eq(users.mobile, mobile)).limit(1);
+    let [user] = await db
+      .select()
+      .from(users)
+      .where(inArray(users.mobile, lookupList))
+      .limit(1);
     if (!user) {
       [user] = await db
         .insert(users)
         .values({
-          mobile,
+          mobile: canonicalMobile,
           fullName: 'New Vendor',
           role: 'VENDOR',
           status: 'ACTIVE',
@@ -204,7 +260,7 @@ authAndBusinessRouter.post('/auth/verify-otp', async (req, res) => {
     } else if (user.status === 'PENDING_VERIFICATION') {
       [user] = await db
         .update(users)
-        .set({ status: 'ACTIVE', updatedAt: new Date() })
+        .set({ status: 'ACTIVE', mobile: canonicalMobile, updatedAt: new Date() })
         .where(eq(users.id, user.id))
         .returning();
     }
@@ -216,6 +272,157 @@ authAndBusinessRouter.post('/auth/verify-otp', async (req, res) => {
   } catch (err) {
     console.error('auth/verify-otp error:', err);
     return res.status(500).json({ error: 'Failed to verify OTP.' });
+  }
+});
+
+// 2b. POST /api/v1/auth/signup (Create fresh account with Full Name, Username, Email & Password)
+const credentialSignupSchema = z.object({
+  fullName: z.string().trim().min(2, 'Full name is required (min 2 chars).').max(120),
+  username: z
+    .string()
+    .trim()
+    .transform((v) => v.toLowerCase())
+    .refine(
+      (v) => USERNAME_REGEX.test(v),
+      'Username must be 3–32 characters using lowercase letters, numbers, "_", ".", or "-".'
+    ),
+  email: z.string().trim().email('Valid email address is required.'),
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters.')
+    .max(128)
+    .refine(
+      (p) => /[A-Za-z]/.test(p) && /\d/.test(p),
+      'Password must include at least one letter and one number.'
+    ),
+  mobile: z.string().trim().max(20).optional().or(z.literal('')),
+  role: z.enum(['VENDOR', 'LENDER_OFFICER']).default('VENDOR'),
+});
+
+authAndBusinessRouter.post('/auth/signup', async (req, res) => {
+  try {
+    const parsed = credentialSignupSchema.safeParse(req.body);
+    if (!parsed.success) {
+      const firstMsg = parsed.error.issues[0]?.message || 'Invalid signup fields.';
+      return res.status(400).json({ error: firstMsg });
+    }
+
+    const username = normalizeUsername(parsed.data.username);
+    const email = normalizeEmail(parsed.data.email);
+    const fullName = parsed.data.fullName.trim();
+    const mobileRaw = (parsed.data.mobile || '').trim();
+    const mobile = mobileRaw.length >= 8 ? normalizeMobileNumber(mobileRaw) : '';
+
+    const existing = await db
+      .select({ id: users.id, username: users.username, email: users.email })
+      .from(users)
+      .where(or(eq(users.username, username), eq(users.email, email)));
+
+    if (existing.some((u) => (u.username || '').toLowerCase() === username)) {
+      return res.status(409).json({ error: `Username "${username}" is already taken.` });
+    }
+    if (existing.some((u) => (u.email || '').toLowerCase() === email)) {
+      return res.status(409).json({ error: 'An account with this email already exists.' });
+    }
+
+    const passwordHash = await hashPassword(parsed.data.password);
+
+    const [createdUser] = await db
+      .insert(users)
+      .values({
+        username,
+        email,
+        passwordHash,
+        mobile,
+        fullName,
+        role: parsed.data.role,
+        status: 'ACTIVE',
+        language: 'en',
+        isDemo: false,
+      })
+      .returning();
+
+    await db.insert(auditLogs).values({
+      actorUserId: createdUser.id,
+      actorName: createdUser.fullName,
+      actorRole: createdUser.role,
+      action: 'USER_CREDENTIAL_SIGNUP',
+      entityType: 'USER',
+      entityId: createdUser.id,
+      metadata: { username, email, role: createdUser.role },
+    });
+
+    const token = await issueSessionToken(createdUser.id, createdUser.role);
+    setSessionCookie(req, res, token);
+    const session = await buildSessionPayload(createdUser.id);
+    return res.status(201).json({ token, ...session });
+  } catch (err) {
+    console.error('auth/signup error:', err);
+    return res.status(500).json({ error: 'Failed to create account.' });
+  }
+});
+
+// 2c. POST /api/v1/auth/login (Sign in with Username OR Email + Password)
+const credentialLoginSchema = z.object({
+  identifier: z.string().trim().min(2, 'Email or username is required.').max(120),
+  password: z.string().min(1, 'Password is required.').max(128),
+});
+
+authAndBusinessRouter.post('/auth/login', async (req, res) => {
+  try {
+    const parsed = credentialLoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Email or username and password are required.' });
+    }
+
+    const identifier = parsed.data.identifier.trim().toLowerCase();
+    const matches = await db
+      .select()
+      .from(users)
+      .where(or(eq(users.email, identifier), eq(users.username, identifier)))
+      .limit(2);
+
+    const user = matches.find((u) => Boolean(u.passwordHash)) || matches[0];
+    if (!user) {
+      return res.status(401).json({ error: 'Invalid username/email or password.' });
+    }
+    if (user.status === 'SUSPENDED') {
+      return res.status(403).json({ error: 'This account is suspended. Contact platform support.' });
+    }
+    if (!user.passwordHash) {
+      return res.status(401).json({
+        error:
+          'This account has no password set yet. Sign in using Google Sign-In or Mobile OTP instead.',
+      });
+    }
+
+    const passwordOk = await verifyPassword(parsed.data.password, user.passwordHash);
+    if (!passwordOk) {
+      return res.status(401).json({ error: 'Invalid username/email or password.' });
+    }
+
+    if (user.role === 'PLATFORM_ADMIN') {
+      return res.status(403).json({
+        error: 'Administrator accounts must sign in through the Authorized Admin Portal (/admin/login).',
+      });
+    }
+
+    await db.insert(auditLogs).values({
+      actorUserId: user.id,
+      actorName: user.fullName,
+      actorRole: user.role,
+      action: 'USER_CREDENTIAL_LOGIN',
+      entityType: 'USER',
+      entityId: user.id,
+    });
+
+    const token = await issueSessionToken(user.id, user.role);
+    setSessionCookie(req, res, token);
+    const session = await buildSessionPayload(user.id);
+    return res.json({ token, ...session });
+  } catch (err) {
+    console.error('auth/login error:', err);
+    return res.status(500).json({ error: 'Login failed.' });
   }
 });
 

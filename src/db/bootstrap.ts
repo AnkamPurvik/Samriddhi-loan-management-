@@ -479,7 +479,9 @@ const SCHEMA_STATEMENTS: string[] = [
   `CREATE TABLE IF NOT EXISTS "users" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"firebase_uid" text,
+	"username" text,
 	"email" text,
+	"password_hash" text,
 	"mobile" text NOT NULL,
 	"full_name" text NOT NULL,
 	"role" text DEFAULT 'VENDOR' NOT NULL,
@@ -489,8 +491,11 @@ const SCHEMA_STATEMENTS: string[] = [
 	"is_demo" boolean DEFAULT false NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "users_firebase_uid_unique" UNIQUE("firebase_uid")
+	CONSTRAINT "users_firebase_uid_unique" UNIQUE("firebase_uid"),
+	CONSTRAINT "users_username_unique" UNIQUE("username")
 )`,
+  `ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "username" text`,
+  `ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "password_hash" text`,
   `CREATE TABLE IF NOT EXISTS "vault_objects" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"object_path" text NOT NULL,
@@ -560,6 +565,8 @@ const SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS "idx_transactions_vendor" ON "transactions" USING btree ("vendor_id")`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "uq_transactions_idempotency" ON "transactions" USING btree ("business_id","idempotency_key")`,
   `CREATE INDEX IF NOT EXISTS "idx_users_mobile" ON "users" USING btree ("mobile")`,
+  `CREATE INDEX IF NOT EXISTS "idx_users_email" ON "users" USING btree ("email")`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "uq_users_username" ON "users" USING btree ("username")`,
   `CREATE INDEX IF NOT EXISTS "idx_users_role" ON "users" USING btree ("role")`,
   `CREATE INDEX IF NOT EXISTS "idx_vault_objects_path" ON "vault_objects" USING btree ("object_path")`,
   `CREATE UNIQUE INDEX IF NOT EXISTS "uq_vendors_user_id" ON "vendors" USING btree ("user_id")`,

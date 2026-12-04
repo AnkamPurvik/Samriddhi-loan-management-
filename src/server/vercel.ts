@@ -11,10 +11,24 @@ async function getApp(): Promise<Express> {
   return cachedApp;
 }
 
-export default async function handler(req: IncomingMessage, res: ServerResponse) {
+export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {
     const app = await getApp();
-    return (app as unknown as (r: IncomingMessage, s: ServerResponse) => unknown)(req, res);
+    if (res.writableFinished) return;
+
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+
+      res.once('finish', done);
+      res.once('close', done);
+
+      (app as unknown as (r: IncomingMessage, s: ServerResponse) => void)(req, res);
+    });
   } catch (err: unknown) {
     console.error('Vercel serverless handler error:', err);
     if (!res.headersSent) {
@@ -22,7 +36,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(
         JSON.stringify({
-          error: 'Serverless function initialization failed.',
+          error: 'Serverless function invocation failed.',
           details: err instanceof Error ? err.message : String(err),
         })
       );

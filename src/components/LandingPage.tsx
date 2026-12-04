@@ -41,6 +41,7 @@ export const LandingPage: React.FC = () => {
   );
   const [activeDemoRole, setActiveDemoRole] = useState<DemoRoleKey>('VENDOR');
   const [launchingRole, setLaunchingRole] = useState<DemoRoleKey | null>(null);
+  const [demoError, setDemoError] = useState<string | null>(null);
   const [shareSalesPreview, setShareSalesPreview] = useState(true);
 
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -66,10 +67,13 @@ export const LandingPage: React.FC = () => {
   };
 
   const handleLaunchDemo = async (role: DemoRoleKey) => {
+    setDemoError(null);
     setActiveDemoRole(role);
     setLaunchingRole(role);
     try {
       await loginWithDemoRole(role);
+    } catch (err) {
+      setDemoError(err instanceof Error ? err.message : 'Unable to start demo workspace.');
     } finally {
       setLaunchingRole(null);
     }
@@ -314,6 +318,11 @@ export const LandingPage: React.FC = () => {
                       })}
                     </div>
                   </div>
+                )}
+                {demoError && (
+                  <p role="alert" className="text-xs text-rose-300 font-medium pt-1">
+                    {demoError}
+                  </p>
                 )}
               </div>
 

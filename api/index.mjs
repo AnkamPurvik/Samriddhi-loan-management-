@@ -505,7 +505,9 @@ var init_bootstrap = __esm({
       `CREATE TABLE IF NOT EXISTS "users" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"firebase_uid" text,
+	"username" text,
 	"email" text,
+	"password_hash" text,
 	"mobile" text NOT NULL,
 	"full_name" text NOT NULL,
 	"role" text DEFAULT 'VENDOR' NOT NULL,
@@ -515,8 +517,11 @@ var init_bootstrap = __esm({
 	"is_demo" boolean DEFAULT false NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "users_firebase_uid_unique" UNIQUE("firebase_uid")
+	CONSTRAINT "users_firebase_uid_unique" UNIQUE("firebase_uid"),
+	CONSTRAINT "users_username_unique" UNIQUE("username")
 )`,
+      `ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "username" text`,
+      `ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "password_hash" text`,
       `CREATE TABLE IF NOT EXISTS "vault_objects" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"object_path" text NOT NULL,
@@ -586,6 +591,8 @@ var init_bootstrap = __esm({
       `CREATE INDEX IF NOT EXISTS "idx_transactions_vendor" ON "transactions" USING btree ("vendor_id")`,
       `CREATE UNIQUE INDEX IF NOT EXISTS "uq_transactions_idempotency" ON "transactions" USING btree ("business_id","idempotency_key")`,
       `CREATE INDEX IF NOT EXISTS "idx_users_mobile" ON "users" USING btree ("mobile")`,
+      `CREATE INDEX IF NOT EXISTS "idx_users_email" ON "users" USING btree ("email")`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS "uq_users_username" ON "users" USING btree ("username")`,
       `CREATE INDEX IF NOT EXISTS "idx_users_role" ON "users" USING btree ("role")`,
       `CREATE INDEX IF NOT EXISTS "idx_vault_objects_path" ON "vault_objects" USING btree ("object_path")`,
       `CREATE UNIQUE INDEX IF NOT EXISTS "uq_vendors_user_id" ON "vendors" USING btree ("user_id")`
@@ -721,7 +728,9 @@ var init_schema = __esm({
       {
         id: uuid("id").defaultRandom().primaryKey(),
         firebaseUid: text("firebase_uid").unique(),
+        username: text("username").unique(),
         email: text("email"),
+        passwordHash: text("password_hash"),
         mobile: text("mobile").notNull(),
         fullName: text("full_name").notNull(),
         role: text("role").notNull().default("VENDOR"),
@@ -737,6 +746,7 @@ var init_schema = __esm({
       },
       (table) => [
         index("idx_users_mobile").on(table.mobile),
+        index("idx_users_email").on(table.email),
         index("idx_users_role").on(table.role)
       ]
     );
@@ -2019,6 +2029,129 @@ var init_adminAccess = __esm({
   }
 });
 
+// src/server/services/passwordAuth.ts
+import crypto4 from "node:crypto";
+function normalizeUsername(raw) {
+  return raw.trim().toLowerCase();
+}
+function normalizeEmail(raw) {
+  return raw.trim().toLowerCase();
+}
+function normalizeMobileNumber(raw) {
+  const cleaned = raw.replace(/[\s()-]+/g, "");
+  if (/^[6-9]\d{9}$/.test(cleaned)) {
+    return `+91${cleaned}`;
+  }
+  if (/^91[6-9]\d{9}$/.test(cleaned)) {
+    return `+${cleaned}`;
+  }
+  if (/^0[6-9]\d{9}$/.test(cleaned)) {
+    return `+91${cleaned.slice(1)}`;
+  }
+  return cleaned;
+}
+function buildMobileLookupCandidates(raw) {
+  const canonical = normalizeMobileNumber(raw);
+  const candidates = /* @__PURE__ */ new Set([raw.trim(), canonical]);
+  if (canonical.startsWith("+91") && canonical.length === 13) {
+    const ten = canonical.slice(3);
+    candidates.add(ten);
+    candidates.add(`+91 ${ten}`);
+    candidates.add(`+91 ${ten.slice(0, 5)} ${ten.slice(5)}`);
+  }
+  return Array.from(candidates).filter(Boolean);
+}
+async function hashPassword(password) {
+  const saltHex = crypto4.randomBytes(16).toString("hex");
+  const derived = await new Promise((resolve, reject) => {
+    crypto4.scrypt(password, saltHex, 64, { N: 16384, r: 8, p: 1 }, (err, key) => {
+      if (err) reject(err);
+      else resolve(key);
+    });
+  });
+  return `scrypt$${saltHex}$${derived.toString("hex")}`;
+}
+async function verifyPassword(password, storedHash) {
+  const parts = storedHash.split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") {
+    return false;
+  }
+  const [, saltHex, hashHex] = parts;
+  if (!saltHex || !hashHex) return false;
+  try {
+    const derived = await new Promise((resolve, reject) => {
+      crypto4.scrypt(password, saltHex, 64, { N: 16384, r: 8, p: 1 }, (err, key) => {
+        if (err) reject(err);
+        else resolve(key);
+      });
+    });
+    const expectedBuf = Buffer.from(hashHex, "hex");
+    if (derived.length !== expectedBuf.length) {
+      return false;
+    }
+    return crypto4.timingSafeEqual(derived, expectedBuf);
+  } catch {
+    return false;
+  }
+}
+async function issueOtpChallengeToken(mobile, codeHash) {
+  const signingKey = await getSigningSecret("session");
+  const exp = Math.floor(Date.now() / 1e3) + 10 * 60;
+  const payloadB64 = Buffer.from(JSON.stringify({ mobile, codeHash, exp })).toString("base64url");
+  const sig = crypto4.createHmac("sha256", signingKey).update(payloadB64).digest("base64url");
+  return `samriddhi_otp.${payloadB64}.${sig}`;
+}
+async function verifyOtpChallengeToken(token, expectedMobile, expectedCodeHash) {
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts[0] !== "samriddhi_otp") return false;
+  const [, payloadB64, sig] = parts;
+  const signingKey = await getSigningSecret("session");
+  const expectedSig = crypto4.createHmac("sha256", signingKey).update(payloadB64).digest("base64url");
+  try {
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expBuf.length || !crypto4.timingSafeEqual(sigBuf, expBuf)) {
+      return false;
+    }
+    const decoded = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+    if (!decoded.exp || decoded.exp < Math.floor(Date.now() / 1e3)) {
+      return false;
+    }
+    return normalizeMobileNumber(decoded.mobile) === normalizeMobileNumber(expectedMobile) && decoded.codeHash === expectedCodeHash;
+  } catch {
+    return false;
+  }
+}
+function setOtpChallengeCookie(req, res, token) {
+  const proto = String(req.headers["x-forwarded-proto"] || "").toLowerCase();
+  const isSecure = proto === "https" || req.secure || process.env.VERCEL === "1";
+  const cookieStr = [
+    `${OTP_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    "Max-Age=600",
+    ...isSecure ? ["Secure"] : []
+  ].join("; ");
+  res.setHeader("Set-Cookie", cookieStr);
+}
+function extractOtpChallengeToken(req, bodyToken) {
+  if (bodyToken && bodyToken.startsWith("samriddhi_otp.")) {
+    return bodyToken;
+  }
+  const cookies = parseCookieHeader(req.headers.cookie);
+  return cookies[OTP_COOKIE_NAME] || null;
+}
+var OTP_COOKIE_NAME, USERNAME_REGEX;
+var init_passwordAuth = __esm({
+  "src/server/services/passwordAuth.ts"() {
+    init_runtimeSecrets();
+    init_sessionAuth();
+    OTP_COOKIE_NAME = "samriddhi_otp";
+    USERNAME_REGEX = /^[a-z0-9_.-]{3,32}$/;
+  }
+});
+
 // src/server/engine/financialEngine.ts
 function rupeesToPaise(rupees) {
   if (!Number.isFinite(rupees)) return 0;
@@ -2370,7 +2503,7 @@ var init_financialEngine = __esm({
 });
 
 // src/server/services/privateVault.ts
-import crypto4 from "node:crypto";
+import crypto5 from "node:crypto";
 import fs from "node:fs";
 import os2 from "node:os";
 import path2 from "node:path";
@@ -2392,7 +2525,7 @@ function resolveLegacyVaultPath(objectKey) {
 async function savePrivateObject(params) {
   await ensureDatabaseReady();
   const safeBaseName = params.fileName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "file.bin";
-  const uniquePrefix = `${Date.now()}-${crypto4.randomBytes(6).toString("hex")}`;
+  const uniquePrefix = `${Date.now()}-${crypto5.randomBytes(6).toString("hex")}`;
   const privateObjectKey = `${params.folder}/${uniquePrefix}-${safeBaseName}`;
   const sizeBytes = params.contentBuffer.length;
   await db.insert(vaultObjects).values({
@@ -2421,7 +2554,7 @@ async function generateSignedDownloadUrl(params) {
   const ttl = Math.min(900, Math.max(30, params.ttlSeconds ?? 300));
   const exp = Math.floor(Date.now() / 1e3) + ttl;
   const payload = `${params.privateObjectKey}|${params.actorUserId}|${exp}|${params.mimeType}|${params.downloadName}`;
-  const sig = crypto4.createHmac("sha256", signingSecret).update(payload).digest("hex");
+  const sig = crypto5.createHmac("sha256", signingSecret).update(payload).digest("hex");
   const query = new URLSearchParams({
     key: params.privateObjectKey,
     uid: params.actorUserId,
@@ -2442,11 +2575,11 @@ async function verifySignedDownloadParams(params) {
   }
   const signingSecret = await getSigningSecret("vault");
   const payload = `${params.key}|${params.uid}|${expNum}|${params.mime}|${params.name}`;
-  const expectedSig = crypto4.createHmac("sha256", signingSecret).update(payload).digest("hex");
+  const expectedSig = crypto5.createHmac("sha256", signingSecret).update(payload).digest("hex");
   try {
     const expectedBuf = Buffer.from(expectedSig);
     const actualBuf = Buffer.from(params.sig);
-    return expectedBuf.length === actualBuf.length && crypto4.timingSafeEqual(expectedBuf, actualBuf);
+    return expectedBuf.length === actualBuf.length && crypto5.timingSafeEqual(expectedBuf, actualBuf);
   } catch {
     return false;
   }
@@ -3957,8 +4090,8 @@ var init_seedService = __esm({
 // src/server/routes/authAndBusiness.ts
 import express from "express";
 import { z } from "zod";
-import { eq as eq7, desc as desc2, and as and4, inArray as inArray2 } from "drizzle-orm";
-import crypto5 from "crypto";
+import { eq as eq7, desc as desc2, and as and4, inArray as inArray2, or } from "drizzle-orm";
+import crypto6 from "crypto";
 async function buildSessionPayload(userId) {
   const [user] = await db.select().from(users).where(eq7(users.id, userId)).limit(1);
   if (!user) return null;
@@ -3975,6 +4108,7 @@ async function buildSessionPayload(userId) {
   return {
     user: {
       id: user.id,
+      username: user.username || null,
       email: user.email,
       mobile: user.mobile,
       fullName: user.fullName,
@@ -3994,7 +4128,7 @@ async function buildSessionPayload(userId) {
     institution
   };
 }
-var Router, authAndBusinessRouter, registerSchema, verifyOtpSchema, firebaseSessionSchema, adminLoginSchema, demoSessionSchema, profilePatchSchema, createBusinessSchema, patchBusinessSchema, createLenderInstitutionSchema, createSupportTicketSchema, openingCashSchema, reserveSchema;
+var Router, authAndBusinessRouter, registerSchema, verifyOtpSchema, credentialSignupSchema, credentialLoginSchema, firebaseSessionSchema, adminLoginSchema, demoSessionSchema, profilePatchSchema, createBusinessSchema, patchBusinessSchema, createLenderInstitutionSchema, createSupportTicketSchema, openingCashSchema, reserveSchema;
 var init_authAndBusiness = __esm({
   "src/server/routes/authAndBusiness.ts"() {
     init_db();
@@ -4002,6 +4136,7 @@ var init_authAndBusiness = __esm({
     init_firebase_admin();
     init_sessionAuth();
     init_adminAccess();
+    init_passwordAuth();
     init_responseCache();
     init_seedService();
     init_financialEngine();
@@ -4017,31 +4152,39 @@ var init_authAndBusiness = __esm({
         if (!parsed.success) {
           return res.status(400).json({ error: "Valid mobile number is required." });
         }
-        const mobile = parsed.data.mobile;
-        const otpCode = String(crypto5.randomInt(1e5, 999999));
-        const codeHash = await hashOtpCode(mobile, otpCode);
+        const digitsOnly = parsed.data.mobile.replace(/\D/g, "");
+        if (digitsOnly.length < 10) {
+          return res.status(400).json({ error: "Please enter a valid 10-digit mobile number." });
+        }
+        const canonicalMobile = normalizeMobileNumber(parsed.data.mobile);
+        const lookupList = buildMobileLookupCandidates(parsed.data.mobile);
+        const otpCode = String(crypto6.randomInt(1e5, 999999));
+        const codeHash = await hashOtpCode(canonicalMobile, otpCode);
         const expiresAt = new Date(Date.now() + 10 * 60 * 1e3);
         await db.insert(otpVerifications).values({
-          mobile,
+          mobile: canonicalMobile,
           codeHash,
           demoCodePreview: otpCode,
           expiresAt
         });
-        const existing = await db.select().from(users).where(eq7(users.mobile, mobile)).limit(1);
+        const existing = await db.select().from(users).where(inArray2(users.mobile, lookupList)).limit(1);
         if (existing.length === 0) {
           await db.insert(users).values({
-            mobile,
+            mobile: canonicalMobile,
             fullName: "New Vendor",
             role: "VENDOR",
             status: "PENDING_VERIFICATION",
             language: "en"
           });
         }
+        const otpChallengeToken = await issueOtpChallengeToken(canonicalMobile, codeHash);
+        setOtpChallengeCookie(req, res, otpChallengeToken);
         return res.status(201).json({
           status: "OTP_SENT",
-          mobile,
+          mobile: canonicalMobile,
           // MVP simulated OTP provider adapter returns preview code so user can verify seamlessly
           simulatedOtpCode: otpCode,
+          otpChallengeToken,
           expiresInSeconds: 600
         });
       } catch (err) {
@@ -4051,7 +4194,8 @@ var init_authAndBusiness = __esm({
     });
     verifyOtpSchema = z.object({
       mobile: z.string().trim().min(8).max(20),
-      code: z.string().trim().length(6)
+      code: z.string().trim().length(6),
+      otpChallengeToken: z.string().optional()
     });
     authAndBusinessRouter.post("/auth/verify-otp", async (req, res) => {
       try {
@@ -4059,28 +4203,43 @@ var init_authAndBusiness = __esm({
         if (!parsed.success) {
           return res.status(400).json({ error: "Mobile number and 6-digit OTP code are required." });
         }
-        const { mobile, code } = parsed.data;
-        const expectedHash = await hashOtpCode(mobile, code);
-        const otpRows = await db.select().from(otpVerifications).where(eq7(otpVerifications.mobile, mobile)).orderBy(desc2(otpVerifications.createdAt)).limit(1);
+        const { mobile, code, otpChallengeToken } = parsed.data;
+        const canonicalMobile = normalizeMobileNumber(mobile);
+        const lookupList = buildMobileLookupCandidates(mobile);
+        const expectedHash = await hashOtpCode(canonicalMobile, code);
+        const otpRows = await db.select().from(otpVerifications).where(inArray2(otpVerifications.mobile, lookupList)).orderBy(desc2(otpVerifications.createdAt)).limit(1);
         const latestOtp = otpRows[0];
-        if (!latestOtp || latestOtp.expiresAt.getTime() < Date.now()) {
-          return res.status(400).json({ error: "OTP expired or not found. Please request a new code." });
+        let verifiedViaDb = false;
+        if (latestOtp && latestOtp.expiresAt.getTime() >= Date.now()) {
+          const legacyHash = latestOtp.mobile !== canonicalMobile ? await hashOtpCode(latestOtp.mobile, code) : null;
+          if (latestOtp.codeHash === expectedHash || legacyHash && latestOtp.codeHash === legacyHash) {
+            verifiedViaDb = true;
+          } else {
+            return res.status(401).json({ error: "Invalid verification code." });
+          }
+        } else {
+          const challengeToken = extractOtpChallengeToken(req, otpChallengeToken);
+          const challengeOk = challengeToken && await verifyOtpChallengeToken(challengeToken, canonicalMobile, expectedHash);
+          if (!challengeOk) {
+            return res.status(latestOtp ? 400 : 401).json({
+              error: latestOtp ? "OTP expired. Please request a new code." : "Invalid or expired OTP session. Please request a new code."
+            });
+          }
         }
-        if (latestOtp.codeHash !== expectedHash) {
-          return res.status(401).json({ error: "Invalid verification code." });
+        if (verifiedViaDb && latestOtp) {
+          await db.update(otpVerifications).set({ verifiedAt: /* @__PURE__ */ new Date() }).where(eq7(otpVerifications.id, latestOtp.id));
         }
-        await db.update(otpVerifications).set({ verifiedAt: /* @__PURE__ */ new Date() }).where(eq7(otpVerifications.id, latestOtp.id));
-        let [user] = await db.select().from(users).where(eq7(users.mobile, mobile)).limit(1);
+        let [user] = await db.select().from(users).where(inArray2(users.mobile, lookupList)).limit(1);
         if (!user) {
           [user] = await db.insert(users).values({
-            mobile,
+            mobile: canonicalMobile,
             fullName: "New Vendor",
             role: "VENDOR",
             status: "ACTIVE",
             language: "en"
           }).returning();
         } else if (user.status === "PENDING_VERIFICATION") {
-          [user] = await db.update(users).set({ status: "ACTIVE", updatedAt: /* @__PURE__ */ new Date() }).where(eq7(users.id, user.id)).returning();
+          [user] = await db.update(users).set({ status: "ACTIVE", mobile: canonicalMobile, updatedAt: /* @__PURE__ */ new Date() }).where(eq7(users.id, user.id)).returning();
         }
         const token = await issueSessionToken(user.id, user.role);
         setSessionCookie(req, res, token);
@@ -4089,6 +4248,119 @@ var init_authAndBusiness = __esm({
       } catch (err) {
         console.error("auth/verify-otp error:", err);
         return res.status(500).json({ error: "Failed to verify OTP." });
+      }
+    });
+    credentialSignupSchema = z.object({
+      fullName: z.string().trim().min(2, "Full name is required (min 2 chars).").max(120),
+      username: z.string().trim().transform((v) => v.toLowerCase()).refine(
+        (v) => USERNAME_REGEX.test(v),
+        'Username must be 3\u201332 characters using lowercase letters, numbers, "_", ".", or "-".'
+      ),
+      email: z.string().trim().email("Valid email address is required."),
+      password: z.string().min(8, "Password must be at least 8 characters.").max(128).refine(
+        (p) => /[A-Za-z]/.test(p) && /\d/.test(p),
+        "Password must include at least one letter and one number."
+      ),
+      mobile: z.string().trim().max(20).optional().or(z.literal("")),
+      role: z.enum(["VENDOR", "LENDER_OFFICER"]).default("VENDOR")
+    });
+    authAndBusinessRouter.post("/auth/signup", async (req, res) => {
+      try {
+        const parsed = credentialSignupSchema.safeParse(req.body);
+        if (!parsed.success) {
+          const firstMsg = parsed.error.issues[0]?.message || "Invalid signup fields.";
+          return res.status(400).json({ error: firstMsg });
+        }
+        const username = normalizeUsername(parsed.data.username);
+        const email = normalizeEmail(parsed.data.email);
+        const fullName = parsed.data.fullName.trim();
+        const mobileRaw = (parsed.data.mobile || "").trim();
+        const mobile = mobileRaw.length >= 8 ? normalizeMobileNumber(mobileRaw) : "";
+        const existing = await db.select({ id: users.id, username: users.username, email: users.email }).from(users).where(or(eq7(users.username, username), eq7(users.email, email)));
+        if (existing.some((u) => (u.username || "").toLowerCase() === username)) {
+          return res.status(409).json({ error: `Username "${username}" is already taken.` });
+        }
+        if (existing.some((u) => (u.email || "").toLowerCase() === email)) {
+          return res.status(409).json({ error: "An account with this email already exists." });
+        }
+        const passwordHash = await hashPassword(parsed.data.password);
+        const [createdUser] = await db.insert(users).values({
+          username,
+          email,
+          passwordHash,
+          mobile,
+          fullName,
+          role: parsed.data.role,
+          status: "ACTIVE",
+          language: "en",
+          isDemo: false
+        }).returning();
+        await db.insert(auditLogs).values({
+          actorUserId: createdUser.id,
+          actorName: createdUser.fullName,
+          actorRole: createdUser.role,
+          action: "USER_CREDENTIAL_SIGNUP",
+          entityType: "USER",
+          entityId: createdUser.id,
+          metadata: { username, email, role: createdUser.role }
+        });
+        const token = await issueSessionToken(createdUser.id, createdUser.role);
+        setSessionCookie(req, res, token);
+        const session = await buildSessionPayload(createdUser.id);
+        return res.status(201).json({ token, ...session });
+      } catch (err) {
+        console.error("auth/signup error:", err);
+        return res.status(500).json({ error: "Failed to create account." });
+      }
+    });
+    credentialLoginSchema = z.object({
+      identifier: z.string().trim().min(2, "Email or username is required.").max(120),
+      password: z.string().min(1, "Password is required.").max(128)
+    });
+    authAndBusinessRouter.post("/auth/login", async (req, res) => {
+      try {
+        const parsed = credentialLoginSchema.safeParse(req.body);
+        if (!parsed.success) {
+          return res.status(400).json({ error: "Email or username and password are required." });
+        }
+        const identifier = parsed.data.identifier.trim().toLowerCase();
+        const matches = await db.select().from(users).where(or(eq7(users.email, identifier), eq7(users.username, identifier))).limit(2);
+        const user = matches.find((u) => Boolean(u.passwordHash)) || matches[0];
+        if (!user) {
+          return res.status(401).json({ error: "Invalid username/email or password." });
+        }
+        if (user.status === "SUSPENDED") {
+          return res.status(403).json({ error: "This account is suspended. Contact platform support." });
+        }
+        if (!user.passwordHash) {
+          return res.status(401).json({
+            error: "This account has no password set yet. Sign in using Google Sign-In or Mobile OTP instead."
+          });
+        }
+        const passwordOk = await verifyPassword(parsed.data.password, user.passwordHash);
+        if (!passwordOk) {
+          return res.status(401).json({ error: "Invalid username/email or password." });
+        }
+        if (user.role === "PLATFORM_ADMIN") {
+          return res.status(403).json({
+            error: "Administrator accounts must sign in through the Authorized Admin Portal (/admin/login)."
+          });
+        }
+        await db.insert(auditLogs).values({
+          actorUserId: user.id,
+          actorName: user.fullName,
+          actorRole: user.role,
+          action: "USER_CREDENTIAL_LOGIN",
+          entityType: "USER",
+          entityId: user.id
+        });
+        const token = await issueSessionToken(user.id, user.role);
+        setSessionCookie(req, res, token);
+        const session = await buildSessionPayload(user.id);
+        return res.json({ token, ...session });
+      } catch (err) {
+        console.error("auth/login error:", err);
+        return res.status(500).json({ error: "Login failed." });
       }
     });
     firebaseSessionSchema = z.object({
@@ -4427,7 +4699,7 @@ var init_authAndBusiness = __esm({
           userId: uid,
           onboardingStatus: "PENDING",
           householdTrackingOptIn: false,
-          badgeCode: `VND-${crypto5.randomInt(100, 999)}`
+          badgeCode: `VND-${crypto6.randomInt(100, 999)}`
         }).returning();
         return res.status(201).json({ vendor: created });
       } catch (err) {
@@ -4448,7 +4720,7 @@ var init_authAndBusiness = __esm({
             userId: uid,
             onboardingStatus: "PENDING",
             householdTrackingOptIn: false,
-            badgeCode: `VND-${crypto5.randomInt(100, 999)}`
+            badgeCode: `VND-${crypto6.randomInt(100, 999)}`
           }).returning();
         }
         const createdBiz = await db.transaction(async (tx) => {
@@ -5405,7 +5677,7 @@ var init_cashbookAndPlans = __esm({
 import express3 from "express";
 import { z as z3 } from "zod";
 import { eq as eq9, desc as desc4, asc as asc3, and as and6, inArray as inArray4 } from "drizzle-orm";
-import crypto6 from "crypto";
+import crypto7 from "crypto";
 var Router3, loansAndPaymentsRouter, addExistingLoanSchema, createApplicationSchema, uploadDocSchema, reportPaymentSchema, providerCallbackSchema;
 var init_loansAndPayments = __esm({
   "src/server/routes/loansAndPayments.ts"() {
@@ -5527,7 +5799,7 @@ var init_loansAndPayments = __esm({
           frequency: input.frequency,
           startDate: input.disbursedDate
         });
-        const loanCode = `LN-EXT-${crypto6.randomInt(1e3, 9999)}`;
+        const loanCode = `LN-EXT-${crypto7.randomInt(1e3, 9999)}`;
         const createdLoan = await db.transaction(async (tx) => {
           const [loan] = await tx.insert(loans).values({
             loanCode,
@@ -5662,7 +5934,7 @@ var init_loansAndPayments = __esm({
         const [biz] = await db.select().from(businesses).where(eq9(businesses.id, input.businessId)).limit(1);
         if (!biz) return res.status(404).json({ error: "Business not found." });
         const initialStatus = input.submitImmediately ? "SUBMITTED" : "DRAFT";
-        const appCode = `APP-2026-${crypto6.randomInt(100, 999)}`;
+        const appCode = `APP-2026-${crypto7.randomInt(100, 999)}`;
         const created = await db.transaction(async (tx) => {
           const [app] = await tx.insert(loanApplications).values({
             applicationCode: appCode,
@@ -6047,7 +6319,7 @@ var init_loansAndPayments = __esm({
 import express4 from "express";
 import { z as z4 } from "zod";
 import { eq as eq10, desc as desc5, asc as asc4, and as and7, isNull, inArray as inArray5 } from "drizzle-orm";
-import crypto7 from "crypto";
+import crypto8 from "crypto";
 function invalidateInstitutionLenderCache(institutionId) {
   if (institutionId) {
     serverResponseCache.invalidateTag(`inst:${institutionId}`);
@@ -6870,7 +7142,7 @@ var init_consentLenderAdmin = __esm({
                 frequency: "MONTHLY",
                 startDate: todayStr
               });
-              const loanCode = `LN-SK-${crypto7.randomInt(1e3, 9999)}`;
+              const loanCode = `LN-SK-${crypto8.randomInt(1e3, 9999)}`;
               const [newLoan] = await tx.insert(loans).values({
                 loanCode,
                 vendorId: app.vendorId,
@@ -7657,7 +7929,20 @@ var init_consentLenderAdmin = __esm({
       requireRole("PLATFORM_ADMIN"),
       async (_req, res) => {
         try {
-          const rows = await db.select().from(users).orderBy(desc5(users.createdAt)).limit(100);
+          const rows = await db.select({
+            id: users.id,
+            firebaseUid: users.firebaseUid,
+            username: users.username,
+            email: users.email,
+            mobile: users.mobile,
+            fullName: users.fullName,
+            role: users.role,
+            status: users.status,
+            language: users.language,
+            isDemo: users.isDemo,
+            createdAt: users.createdAt,
+            updatedAt: users.updatedAt
+          }).from(users).orderBy(desc5(users.createdAt)).limit(100);
           return res.json({ users: rows });
         } catch (err) {
           console.error("GET /admin/users error:", err);
@@ -7716,7 +8001,8 @@ var init_consentLenderAdmin = __esm({
             isPrivilegedAccess: role === "PLATFORM_ADMIN" || existingTarget.role === "PLATFORM_ADMIN",
             metadata: { previousRole: existingTarget.role, role, status }
           });
-          return res.json({ user: updated });
+          const { passwordHash: _omitPasswordHash, ...safeUser } = updated;
+          return res.json({ user: safeUser });
         } catch (err) {
           console.error("PATCH /admin/users/:id error:", err);
           return res.status(500).json({ error: "Failed to update user." });
@@ -8018,7 +8304,20 @@ function configureApiRoutes(app) {
   app.set("etag", "strong");
   app.set("trust proxy", 1);
   app.use(httpCompressionMiddleware);
-  app.use(express5.json({ limit: "4mb" }));
+  const jsonParser = express5.json({ limit: "4mb" });
+  app.use((req, res, next) => {
+    const maybePreparsed = req;
+    if (req.method !== "GET" && req.method !== "HEAD" && maybePreparsed.readableEnded && maybePreparsed.body !== void 0) {
+      if (typeof maybePreparsed.body === "string") {
+        try {
+          maybePreparsed.body = JSON.parse(maybePreparsed.body);
+        } catch {
+        }
+      }
+      return next();
+    }
+    return jsonParser(req, res, next);
+  });
   app.get("/api/v1/health", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     if (req.query.deep === "1") {
@@ -8096,7 +8395,18 @@ async function getApp() {
 async function handler(req, res) {
   try {
     const app = await getApp();
-    return app(req, res);
+    if (res.writableFinished) return;
+    await new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      res.once("finish", done);
+      res.once("close", done);
+      app(req, res);
+    });
   } catch (err) {
     console.error("Vercel serverless handler error:", err);
     if (!res.headersSent) {
@@ -8104,7 +8414,7 @@ async function handler(req, res) {
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.end(
         JSON.stringify({
-          error: "Serverless function initialization failed.",
+          error: "Serverless function invocation failed.",
           details: err instanceof Error ? err.message : String(err)
         })
       );

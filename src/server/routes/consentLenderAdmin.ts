@@ -2256,7 +2256,24 @@ consentLenderAdminRouter.get(
   requireRole('PLATFORM_ADMIN'),
   async (_req, res) => {
     try {
-      const rows = await db.select().from(users).orderBy(desc(users.createdAt)).limit(100);
+      const rows = await db
+        .select({
+          id: users.id,
+          firebaseUid: users.firebaseUid,
+          username: users.username,
+          email: users.email,
+          mobile: users.mobile,
+          fullName: users.fullName,
+          role: users.role,
+          status: users.status,
+          language: users.language,
+          isDemo: users.isDemo,
+          createdAt: users.createdAt,
+          updatedAt: users.updatedAt,
+        })
+        .from(users)
+        .orderBy(desc(users.createdAt))
+        .limit(100);
       return res.json({ users: rows });
     } catch (err) {
       console.error('GET /admin/users error:', err);
@@ -2342,7 +2359,8 @@ consentLenderAdminRouter.patch(
         metadata: { previousRole: existingTarget.role, role, status },
       });
 
-      return res.json({ user: updated });
+      const { passwordHash: _omitPasswordHash, ...safeUser } = updated;
+      return res.json({ user: safeUser });
     } catch (err) {
       console.error('PATCH /admin/users/:id error:', err);
       return res.status(500).json({ error: 'Failed to update user.' });
