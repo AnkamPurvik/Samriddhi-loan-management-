@@ -1756,6 +1756,11 @@ async function getSigningSecret(kind) {
   if (cachedSecrets[settingKey]) {
     return cachedSecrets[settingKey];
   }
+  if (getDatabaseDiagnostics().isEphemeralFallback) {
+    const ephemeralSecret = deriveFallbackSeed(kind);
+    cachedSecrets[settingKey] = ephemeralSecret;
+    return ephemeralSecret;
+  }
   try {
     await ensureDatabaseReady();
     const existing = await db.select().from(systemSettings).where(eq(systemSettings.key, settingKey)).limit(1);
@@ -1778,17 +1783,17 @@ var init_runtimeSecrets = __esm({
   "src/server/services/runtimeSecrets.ts"() {
     init_db();
     init_schema();
+    init_firebase_applet_config();
     cachedSecrets = {};
     deriveFallbackSeed = (kind) => {
-      const material = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.SQL_PASSWORD || process.env.FIREBASE_PROJECT_ID || "samriddhi-default-ephemeral-seed-v1";
+      const material = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.SQL_PASSWORD || process.env.FIREBASE_PROJECT_ID || firebase_applet_config_default.projectId || process.env.VERCEL_PROJECT_ID || "samriddhi-default-ephemeral-seed-v1";
       return crypto.createHash("sha256").update(`${kind}:${material}`).digest("hex");
     };
   }
 });
 
-// src/server/services/sessionAuth.ts
+// src/server/services/passwordAuth.ts
 import crypto2 from "node:crypto";
-import { eq as eq2, and } from "drizzle-orm";
 function parseCookieHeader(cookieHeader) {
   const result = {};
   if (!cookieHeader) return result;
@@ -1805,235 +1810,21 @@ function parseCookieHeader(cookieHeader) {
   }
   return result;
 }
-function extractRequestToken(req) {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith("Bearer ")) {
-    const bearer = authHeader.slice("Bearer ".length).trim();
-    if (bearer) return bearer;
+function shouldUseSecureCookie(req) {
+  const proto = String(req.headers["x-forwarded-proto"] || "").toLowerCase();
+  if (proto === "https" || req.secure) return true;
+  if (process.env.VERCEL === "1") return true;
+  return false;
+}
+function appendSetCookie(res, cookieStr) {
+  const existing = res.getHeader("Set-Cookie");
+  if (!existing) {
+    res.setHeader("Set-Cookie", cookieStr);
+    return;
   }
-  const cookies = parseCookieHeader(req.headers.cookie);
-  if (cookies[SESSION_COOKIE_NAME]) {
-    return cookies[SESSION_COOKIE_NAME];
-  }
-  return null;
+  const list = Array.isArray(existing) ? existing.map(String) : [String(existing)];
+  res.setHeader("Set-Cookie", [...list, cookieStr]);
 }
-function setSessionCookie(req, res, token) {
-  const parts = [
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
-    "Path=/",
-    "HttpOnly",
-    "SameSite=Lax",
-    `Max-Age=${60 * 60 * 12}`
-  ];
-  if (shouldUseSecureCookie(req)) {
-    parts.push("Secure");
-  }
-  res.setHeader("Set-Cookie", parts.join("; "));
-}
-function clearSessionCookie(req, res) {
-  const parts = [
-    `${SESSION_COOKIE_NAME}=`,
-    "Path=/",
-    "HttpOnly",
-    "SameSite=Lax",
-    "Max-Age=0"
-  ];
-  if (shouldUseSecureCookie(req)) {
-    parts.push("Secure");
-  }
-  res.setHeader("Set-Cookie", parts.join("; "));
-}
-async function issueSessionToken(userId, role) {
-  const signingKey = await getSigningSecret("session");
-  const exp = Math.floor(Date.now() / 1e3) + 60 * 60 * 12;
-  const payloadB64 = Buffer.from(JSON.stringify({ sub: userId, role, exp })).toString("base64url");
-  const sig = crypto2.createHmac("sha256", signingKey).update(payloadB64).digest("base64url");
-  return `samriddhi.${payloadB64}.${sig}`;
-}
-async function verifySessionToken(token) {
-  const parts = token.split(".");
-  if (parts.length !== 3 || parts[0] !== "samriddhi") return null;
-  const [, payloadB64, sig] = parts;
-  const signingKey = await getSigningSecret("session");
-  const expectedSig = crypto2.createHmac("sha256", signingKey).update(payloadB64).digest("base64url");
-  try {
-    const sigBuf = Buffer.from(sig);
-    const expBuf = Buffer.from(expectedSig);
-    if (sigBuf.length !== expBuf.length || !crypto2.timingSafeEqual(sigBuf, expBuf)) {
-      return null;
-    }
-    const decoded = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
-    if (!decoded.sub || decoded.exp < Math.floor(Date.now() / 1e3)) {
-      return null;
-    }
-    return { sub: decoded.sub, role: decoded.role };
-  } catch {
-    return null;
-  }
-}
-async function hashOtpCode(mobile, code) {
-  const signingKey = await getSigningSecret("session");
-  return crypto2.createHmac("sha256", signingKey).update(`${mobile}:${code}`).digest("hex");
-}
-async function assertBusinessAccess(userId, businessId) {
-  const cacheKey = `biz-access:${userId}:${businessId}`;
-  const cached = serverResponseCache.get(cacheKey);
-  if (cached !== void 0) return cached;
-  const membership = await db.select({ id: businessMemberships.id }).from(businessMemberships).where(and(eq2(businessMemberships.businessId, businessId), eq2(businessMemberships.userId, userId))).limit(1);
-  const allowed = membership.length > 0;
-  if (allowed) {
-    serverResponseCache.set(cacheKey, true, 6e4, [`user:${userId}`, `biz:${businessId}`]);
-  }
-  return allowed;
-}
-async function resolveInstitutionForUser(userId) {
-  const cacheKey = `inst-member:${userId}`;
-  const cached = serverResponseCache.get(cacheKey);
-  if (cached !== void 0) return cached;
-  const rows = await db.select({ institutionId: institutionMembers.institutionId }).from(institutionMembers).where(eq2(institutionMembers.userId, userId)).limit(1);
-  const instId = rows[0]?.institutionId ?? null;
-  serverResponseCache.set(cacheKey, instId, 6e4, [`user:${userId}`]);
-  return instId;
-}
-var SESSION_COOKIE_NAME, shouldUseSecureCookie, requireAuth, requireRole;
-var init_sessionAuth = __esm({
-  "src/server/services/sessionAuth.ts"() {
-    init_db();
-    init_schema();
-    init_firebase_admin();
-    init_responseCache();
-    init_runtimeSecrets();
-    SESSION_COOKIE_NAME = "samriddhi_session";
-    shouldUseSecureCookie = (req) => {
-      const proto = String(req.headers["x-forwarded-proto"] || "").toLowerCase();
-      if (proto === "https" || req.secure) return true;
-      if (process.env.VERCEL === "1") return true;
-      return false;
-    };
-    requireAuth = async (req, res, next) => {
-      try {
-        const token = extractRequestToken(req);
-        if (!token) {
-          return res.status(401).json({ error: "Unauthorized: Missing Bearer token or session cookie." });
-        }
-        let userId = null;
-        let firebaseUid = null;
-        if (token.startsWith("samriddhi.")) {
-          const verified = await verifySessionToken(token);
-          if (!verified) {
-            return res.status(401).json({ error: "Unauthorized: Invalid or expired session token." });
-          }
-          userId = verified.sub;
-        } else {
-          const decoded = await verifyFirebaseIdToken(token);
-          firebaseUid = decoded.uid;
-        }
-        const cacheKey = userId ? `auth:uid:${userId}` : `auth:fb:${firebaseUid}`;
-        let authUser = serverResponseCache.get(cacheKey);
-        if (!authUser) {
-          const rows = userId ? await db.select().from(users).where(eq2(users.id, userId)).limit(1) : await db.select().from(users).where(eq2(users.firebaseUid, firebaseUid)).limit(1);
-          if (!rows.length) {
-            return res.status(401).json({ error: "Unauthorized: User account not registered." });
-          }
-          const row = rows[0];
-          authUser = {
-            id: row.id,
-            firebaseUid: row.firebaseUid,
-            email: row.email,
-            mobile: row.mobile,
-            fullName: row.fullName,
-            role: row.role,
-            status: row.status,
-            language: row.language,
-            accessibilityPrefs: row.accessibilityPrefs || {
-              highContrast: false,
-              largeText: false,
-              simplifiedMode: false
-            },
-            isDemo: row.isDemo
-          };
-          serverResponseCache.set(cacheKey, authUser, 3e4, [`user:${row.id}`]);
-        }
-        if (authUser.status === "SUSPENDED") {
-          return res.status(403).json({ error: "Forbidden: Account is suspended." });
-        }
-        req.authUser = authUser;
-        return next();
-      } catch (err) {
-        console.error("Auth verification failed:", err);
-        return res.status(401).json({ error: "Unauthorized: Token verification failed." });
-      }
-    };
-    requireRole = (...allowedRoles) => {
-      return (req, res, next) => {
-        if (!req.authUser) {
-          return res.status(401).json({ error: "Unauthorized" });
-        }
-        if (!allowedRoles.includes(req.authUser.role)) {
-          return res.status(403).json({
-            error: `Forbidden: Role ${req.authUser.role} is not permitted for this endpoint.`
-          });
-        }
-        return next();
-      };
-    };
-  }
-});
-
-// src/server/services/adminAccess.ts
-import crypto3 from "node:crypto";
-import { and as and2, eq as eq3 } from "drizzle-orm";
-function normalizeAdminEmail(email) {
-  return String(email || "").trim().toLowerCase();
-}
-function getEnvAuthorizedAdminEmails() {
-  const raw = process.env.ADMIN_ALLOWED_EMAILS || "";
-  return raw.split(",").map((entry) => entry.trim().toLowerCase()).filter((entry) => entry.includes("@"));
-}
-async function isAuthorizedAdminEmail(email) {
-  const normalized = normalizeAdminEmail(email);
-  if (!normalized || !normalized.includes("@")) {
-    return false;
-  }
-  if (getEnvAuthorizedAdminEmails().includes(normalized)) {
-    return true;
-  }
-  await ensureDatabaseReady();
-  const rows = await db.select({ id: authorizedAdmins.id }).from(authorizedAdmins).where(and2(eq3(authorizedAdmins.email, normalized), eq3(authorizedAdmins.isActive, true))).limit(1);
-  return rows.length > 0;
-}
-async function hasAnyAuthorizedAdminAllowlist() {
-  if (getEnvAuthorizedAdminEmails().length > 0) {
-    return true;
-  }
-  await ensureDatabaseReady();
-  const rows = await db.select({ id: authorizedAdmins.id }).from(authorizedAdmins).where(eq3(authorizedAdmins.isActive, true)).limit(1);
-  return rows.length > 0;
-}
-function isAdminAccessKeyConfigured() {
-  return Boolean(process.env.ADMIN_ACCESS_KEY && process.env.ADMIN_ACCESS_KEY.trim().length >= 8);
-}
-function verifyAdminAccessKey(providedKey) {
-  const configured = process.env.ADMIN_ACCESS_KEY;
-  if (!configured || configured.trim().length < 8) {
-    return false;
-  }
-  const providedBuf = Buffer.from(providedKey.trim(), "utf8");
-  const configuredBuf = Buffer.from(configured.trim(), "utf8");
-  if (providedBuf.length !== configuredBuf.length) {
-    return false;
-  }
-  return crypto3.timingSafeEqual(providedBuf, configuredBuf);
-}
-var init_adminAccess = __esm({
-  "src/server/services/adminAccess.ts"() {
-    init_db();
-    init_schema();
-  }
-});
-
-// src/server/services/passwordAuth.ts
-import crypto4 from "node:crypto";
 function normalizeUsername(raw) {
   return raw.trim().toLowerCase();
 }
@@ -2065,9 +1856,9 @@ function buildMobileLookupCandidates(raw) {
   return Array.from(candidates).filter(Boolean);
 }
 async function hashPassword(password) {
-  const saltHex = crypto4.randomBytes(16).toString("hex");
+  const saltHex = crypto2.randomBytes(16).toString("hex");
   const derived = await new Promise((resolve, reject) => {
-    crypto4.scrypt(password, saltHex, 64, { N: 16384, r: 8, p: 1 }, (err, key) => {
+    crypto2.scrypt(password, saltHex, 64, { N: 16384, r: 8, p: 1 }, (err, key) => {
       if (err) reject(err);
       else resolve(key);
     });
@@ -2083,7 +1874,7 @@ async function verifyPassword(password, storedHash) {
   if (!saltHex || !hashHex) return false;
   try {
     const derived = await new Promise((resolve, reject) => {
-      crypto4.scrypt(password, saltHex, 64, { N: 16384, r: 8, p: 1 }, (err, key) => {
+      crypto2.scrypt(password, saltHex, 64, { N: 16384, r: 8, p: 1 }, (err, key) => {
         if (err) reject(err);
         else resolve(key);
       });
@@ -2092,7 +1883,7 @@ async function verifyPassword(password, storedHash) {
     if (derived.length !== expectedBuf.length) {
       return false;
     }
-    return crypto4.timingSafeEqual(derived, expectedBuf);
+    return crypto2.timingSafeEqual(derived, expectedBuf);
   } catch {
     return false;
   }
@@ -2101,7 +1892,7 @@ async function issueOtpChallengeToken(mobile, codeHash) {
   const signingKey = await getSigningSecret("session");
   const exp = Math.floor(Date.now() / 1e3) + 10 * 60;
   const payloadB64 = Buffer.from(JSON.stringify({ mobile, codeHash, exp })).toString("base64url");
-  const sig = crypto4.createHmac("sha256", signingKey).update(payloadB64).digest("base64url");
+  const sig = crypto2.createHmac("sha256", signingKey).update(payloadB64).digest("base64url");
   return `samriddhi_otp.${payloadB64}.${sig}`;
 }
 async function verifyOtpChallengeToken(token, expectedMobile, expectedCodeHash) {
@@ -2109,11 +1900,11 @@ async function verifyOtpChallengeToken(token, expectedMobile, expectedCodeHash) 
   if (parts.length !== 3 || parts[0] !== "samriddhi_otp") return false;
   const [, payloadB64, sig] = parts;
   const signingKey = await getSigningSecret("session");
-  const expectedSig = crypto4.createHmac("sha256", signingKey).update(payloadB64).digest("base64url");
+  const expectedSig = crypto2.createHmac("sha256", signingKey).update(payloadB64).digest("base64url");
   try {
     const sigBuf = Buffer.from(sig);
     const expBuf = Buffer.from(expectedSig);
-    if (sigBuf.length !== expBuf.length || !crypto4.timingSafeEqual(sigBuf, expBuf)) {
+    if (sigBuf.length !== expBuf.length || !crypto2.timingSafeEqual(sigBuf, expBuf)) {
       return false;
     }
     const decoded = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
@@ -2126,17 +1917,15 @@ async function verifyOtpChallengeToken(token, expectedMobile, expectedCodeHash) 
   }
 }
 function setOtpChallengeCookie(req, res, token) {
-  const proto = String(req.headers["x-forwarded-proto"] || "").toLowerCase();
-  const isSecure = proto === "https" || req.secure || process.env.VERCEL === "1";
   const cookieStr = [
     `${OTP_COOKIE_NAME}=${encodeURIComponent(token)}`,
     "Path=/",
     "HttpOnly",
     "SameSite=Lax",
     "Max-Age=600",
-    ...isSecure ? ["Secure"] : []
+    ...shouldUseSecureCookie(req) ? ["Secure"] : []
   ].join("; ");
-  res.setHeader("Set-Cookie", cookieStr);
+  appendSetCookie(res, cookieStr);
 }
 function extractOtpChallengeToken(req, bodyToken) {
   if (bodyToken && bodyToken.startsWith("samriddhi_otp.")) {
@@ -2149,7 +1938,6 @@ var OTP_COOKIE_NAME, USERNAME_REGEX;
 var init_passwordAuth = __esm({
   "src/server/services/passwordAuth.ts"() {
     init_runtimeSecrets();
-    init_sessionAuth();
     OTP_COOKIE_NAME = "samriddhi_otp";
     USERNAME_REGEX = /^[a-z0-9_.-]{3,32}$/;
   }
@@ -2506,11 +2294,11 @@ var init_financialEngine = __esm({
 });
 
 // src/server/services/privateVault.ts
-import crypto5 from "node:crypto";
+import crypto3 from "node:crypto";
 import fs from "node:fs";
 import os2 from "node:os";
 import path2 from "node:path";
-import { eq as eq4 } from "drizzle-orm";
+import { eq as eq2 } from "drizzle-orm";
 function resolveLegacyVaultPath(objectKey) {
   const sanitizedKey = objectKey.replace(/^\/+/, "").replace(/\.\./g, "");
   const roots = [
@@ -2528,7 +2316,7 @@ function resolveLegacyVaultPath(objectKey) {
 async function savePrivateObject(params) {
   await ensureDatabaseReady();
   const safeBaseName = params.fileName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "file.bin";
-  const uniquePrefix = `${Date.now()}-${crypto5.randomBytes(6).toString("hex")}`;
+  const uniquePrefix = `${Date.now()}-${crypto3.randomBytes(6).toString("hex")}`;
   const privateObjectKey = `${params.folder}/${uniquePrefix}-${safeBaseName}`;
   const sizeBytes = params.contentBuffer.length;
   await db.insert(vaultObjects).values({
@@ -2542,7 +2330,7 @@ async function savePrivateObject(params) {
 }
 async function readPrivateObject(privateObjectKey) {
   await ensureDatabaseReady();
-  const rows = await db.select({ dataBase64: vaultObjects.dataBase64 }).from(vaultObjects).where(eq4(vaultObjects.objectPath, privateObjectKey)).limit(1);
+  const rows = await db.select({ dataBase64: vaultObjects.dataBase64 }).from(vaultObjects).where(eq2(vaultObjects.objectPath, privateObjectKey)).limit(1);
   if (rows[0]?.dataBase64 !== void 0) {
     return Buffer.from(rows[0].dataBase64, "base64");
   }
@@ -2557,7 +2345,7 @@ async function generateSignedDownloadUrl(params) {
   const ttl = Math.min(900, Math.max(30, params.ttlSeconds ?? 300));
   const exp = Math.floor(Date.now() / 1e3) + ttl;
   const payload = `${params.privateObjectKey}|${params.actorUserId}|${exp}|${params.mimeType}|${params.downloadName}`;
-  const sig = crypto5.createHmac("sha256", signingSecret).update(payload).digest("hex");
+  const sig = crypto3.createHmac("sha256", signingSecret).update(payload).digest("hex");
   const query = new URLSearchParams({
     key: params.privateObjectKey,
     uid: params.actorUserId,
@@ -2578,11 +2366,11 @@ async function verifySignedDownloadParams(params) {
   }
   const signingSecret = await getSigningSecret("vault");
   const payload = `${params.key}|${params.uid}|${expNum}|${params.mime}|${params.name}`;
-  const expectedSig = crypto5.createHmac("sha256", signingSecret).update(payload).digest("hex");
+  const expectedSig = crypto3.createHmac("sha256", signingSecret).update(payload).digest("hex");
   try {
     const expectedBuf = Buffer.from(expectedSig);
     const actualBuf = Buffer.from(params.sig);
-    return expectedBuf.length === actualBuf.length && crypto5.timingSafeEqual(expectedBuf, actualBuf);
+    return expectedBuf.length === actualBuf.length && crypto3.timingSafeEqual(expectedBuf, actualBuf);
   } catch {
     return false;
   }
@@ -2596,14 +2384,14 @@ var init_privateVault = __esm({
 });
 
 // src/server/worker/outboxWorker.ts
-import { eq as eq5, and as and3, lte, asc, desc, inArray } from "drizzle-orm";
+import { eq as eq3, and, lte, asc, desc, inArray } from "drizzle-orm";
 async function recomputeBusinessIntelligence(businessId, options) {
-  const [biz] = await db.select().from(businesses).where(eq5(businesses.id, businessId)).limit(1);
+  const [biz] = await db.select().from(businesses).where(eq3(businesses.id, businessId)).limit(1);
   if (!biz) {
     throw new Error("Business not found for intelligence refresh");
   }
-  const [vendor] = await db.select().from(vendors).where(eq5(vendors.id, biz.vendorId)).limit(1);
-  const txRows = await db.select().from(transactions).where(eq5(transactions.businessId, businessId)).orderBy(desc(transactions.entryDate), desc(transactions.createdAt));
+  const [vendor] = await db.select().from(vendors).where(eq3(vendors.id, biz.vendorId)).limit(1);
+  const txRows = await db.select().from(transactions).where(eq3(transactions.businessId, businessId)).orderBy(desc(transactions.entryDate), desc(transactions.createdAt));
   const activeTxs = txRows.filter((t) => t.status === "POSTED");
   const todayStr = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
   const weekAgoDate = new Date(Date.now() - 7 * 24 * 60 * 60 * 1e3).toISOString().slice(0, 10);
@@ -2650,13 +2438,13 @@ async function recomputeBusinessIntelligence(businessId, options) {
   const netBusinessCashFlowPaise = totalIncomePaise - totalOperatingExpensePaise;
   const openingLiquidPaise = biz.openingCashPaise + biz.openingBankPaise;
   const availableCashPaise = openingLiquidPaise + netBusinessCashFlowPaise - totalHouseholdDrawPaise;
-  const [activePlan] = await db.select().from(cashPlans).where(and3(eq5(cashPlans.businessId, businessId), eq5(cashPlans.status, "ACTIVE"))).orderBy(desc(cashPlans.updatedAt)).limit(1);
-  const bizLoans = await db.select().from(loans).where(and3(eq5(loans.businessId, businessId), eq5(loans.status, "DISBURSED")));
+  const [activePlan] = await db.select().from(cashPlans).where(and(eq3(cashPlans.businessId, businessId), eq3(cashPlans.status, "ACTIVE"))).orderBy(desc(cashPlans.updatedAt)).limit(1);
+  const bizLoans = await db.select().from(loans).where(and(eq3(loans.businessId, businessId), eq3(loans.status, "DISBURSED")));
   const windowStart = activePlan?.startDate || todayStr;
   const defaultWindowEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1e3).toISOString().slice(0, 10);
   const windowEnd = activePlan?.endDate || defaultWindowEnd;
   const reserveFloorPaise = activePlan ? activePlan.reserveFloorPaise : bizLoans.length > 0 ? 3e5 : 0;
-  const planLinesRows = activePlan ? await db.select().from(cashPlanLines).where(eq5(cashPlanLines.planId, activePlan.id)).orderBy(asc(cashPlanLines.lineDate)) : [];
+  const planLinesRows = activePlan ? await db.select().from(cashPlanLines).where(eq3(cashPlanLines.planId, activePlan.id)).orderBy(asc(cashPlanLines.lineDate)) : [];
   let contractualRepaymentsDuePaise = 0;
   let nextDueDate;
   if (bizLoans.length > 0) {
@@ -2803,10 +2591,10 @@ async function processOutboxBatchOnce() {
   let failed = 0;
   try {
     const now = /* @__PURE__ */ new Date();
-    const pendingEvents = await db.select().from(outboxEvents).where(and3(eq5(outboxEvents.state, "PENDING"), lte(outboxEvents.nextRetryAt, now))).orderBy(asc(outboxEvents.createdAt)).limit(10);
+    const pendingEvents = await db.select().from(outboxEvents).where(and(eq3(outboxEvents.state, "PENDING"), lte(outboxEvents.nextRetryAt, now))).orderBy(asc(outboxEvents.createdAt)).limit(10);
     for (const evt of pendingEvents) {
       try {
-        await db.update(outboxEvents).set({ state: "PROCESSING", attempts: evt.attempts + 1, updatedAt: /* @__PURE__ */ new Date() }).where(eq5(outboxEvents.id, evt.id));
+        await db.update(outboxEvents).set({ state: "PROCESSING", attempts: evt.attempts + 1, updatedAt: /* @__PURE__ */ new Date() }).where(eq3(outboxEvents.id, evt.id));
         const payload = evt.payload;
         const businessId = typeof payload.businessId === "string" ? payload.businessId : null;
         if (businessId && (evt.eventType === "TRANSACTION_RECORDED" || evt.eventType === "CASH_PLAN_UPDATED" || evt.eventType === "PAYMENT_RECONCILED")) {
@@ -2817,7 +2605,7 @@ async function processOutboxBatchOnce() {
           processedAt: /* @__PURE__ */ new Date(),
           lastError: null,
           updatedAt: /* @__PURE__ */ new Date()
-        }).where(eq5(outboxEvents.id, evt.id));
+        }).where(eq3(outboxEvents.id, evt.id));
         processed += 1;
       } catch (err) {
         failed += 1;
@@ -2829,7 +2617,7 @@ async function processOutboxBatchOnce() {
           lastError: err instanceof Error ? err.message : "Outbox dispatch failed",
           nextRetryAt: new Date(Date.now() + backoffMs),
           updatedAt: /* @__PURE__ */ new Date()
-        }).where(eq5(outboxEvents.id, evt.id));
+        }).where(eq3(outboxEvents.id, evt.id));
       }
     }
   } catch (err) {
@@ -2863,30 +2651,14 @@ var init_outboxWorker = __esm({
 });
 
 // src/server/services/seedService.ts
-import { eq as eq6 } from "drizzle-orm";
+import { eq as eq4 } from "drizzle-orm";
 function daysAgo(days) {
   return new Date(Date.now() - days * 24 * 60 * 60 * 1e3).toISOString().slice(0, 10);
 }
 function daysFromNow(days) {
   return new Date(Date.now() + days * 24 * 60 * 60 * 1e3).toISOString().slice(0, 10);
 }
-async function ensureDemoDataSeeded() {
-  await ensureDatabaseReady();
-  const existingDemoUser = await db.select().from(users).where(eq6(users.mobile, DEMO_MOBILES.VENDOR)).limit(1);
-  if (existingDemoUser.length > 0) {
-    await ensureExpandedLenderCohortSeeded();
-    return { seeded: false };
-  }
-  await seedDemoDataInternal();
-  return { seeded: true };
-}
-async function resetDemoData() {
-  await ensureDatabaseReady();
-  await db.delete(users).where(eq6(users.isDemo, true));
-  await db.delete(institutions).where(eq6(institutions.isDemo, true));
-  await seedDemoDataInternal();
-}
-async function seedDemoDataInternal() {
+async function ensureDefaultExpenseCategoriesSeeded() {
   const existingCats = await db.select().from(expenseCategories).limit(1);
   if (existingCats.length === 0) {
     await db.insert(expenseCategories).values(
@@ -2898,7 +2670,38 @@ async function seedDemoDataInternal() {
       }))
     );
   }
+}
+async function ensureDemoDataSeeded() {
+  if (activeDemoSeedPromise) {
+    return activeDemoSeedPromise;
+  }
+  activeDemoSeedPromise = (async () => {
+    try {
+      await ensureDatabaseReady();
+      const existingDemoUser = await db.select().from(users).where(eq4(users.mobile, DEMO_MOBILES.VENDOR)).limit(1);
+      if (existingDemoUser.length > 0) {
+        await ensureExpandedLenderCohortSeeded();
+        return { seeded: false };
+      }
+      await seedDemoDataInternal();
+      return { seeded: true };
+    } finally {
+      activeDemoSeedPromise = null;
+    }
+  })();
+  return activeDemoSeedPromise;
+}
+async function resetDemoData() {
+  activeDemoSeedPromise = null;
+  await ensureDatabaseReady();
+  await db.delete(users).where(eq4(users.isDemo, true));
+  await db.delete(institutions).where(eq4(institutions.isDemo, true));
+  await seedDemoDataInternal();
+}
+async function seedDemoDataInternal() {
+  await ensureDefaultExpenseCategoriesSeeded();
   const [vendorUser] = await db.insert(users).values({
+    id: DEMO_ENTITY_IDS.VENDOR_USER,
     mobile: DEMO_MOBILES.VENDOR,
     email: "ananya.textiles@samriddhi.demo",
     fullName: "Ananya Devi",
@@ -2909,6 +2712,7 @@ async function seedDemoDataInternal() {
     isDemo: true
   }).returning();
   const [lenderUser] = await db.insert(users).values({
+    id: DEMO_ENTITY_IDS.LENDER_USER,
     mobile: DEMO_MOBILES.LENDER,
     email: "vikram.rathore@sankalpmfi.demo",
     fullName: "Vikram Rathore",
@@ -2919,6 +2723,7 @@ async function seedDemoDataInternal() {
     isDemo: true
   }).returning();
   const [adminUser] = await db.insert(users).values({
+    id: DEMO_ENTITY_IDS.ADMIN_USER,
     mobile: DEMO_MOBILES.ADMIN,
     email: "meera.admin@samriddhi.demo",
     fullName: "Meera Iyer",
@@ -2929,6 +2734,7 @@ async function seedDemoDataInternal() {
     isDemo: true
   }).returning();
   const [inst] = await db.insert(institutions).values({
+    id: DEMO_ENTITY_IDS.INSTITUTION,
     name: "Sankalp Microfinance Collective",
     registrationCode: "NBFC-MFI-2026-SK01",
     location: "Jaipur, Rajasthan",
@@ -2969,6 +2775,7 @@ async function seedDemoDataInternal() {
     }
   ]).returning();
   const [vendor] = await db.insert(vendors).values({
+    id: DEMO_ENTITY_IDS.VENDOR,
     userId: vendorUser.id,
     onboardingStatus: "COMPLETED",
     householdTrackingOptIn: true,
@@ -2977,6 +2784,7 @@ async function seedDemoDataInternal() {
   }).returning();
   const [bizMain, bizWholesale] = await db.insert(businesses).values([
     {
+      id: DEMO_ENTITY_IDS.BIZ_MAIN,
       vendorId: vendor.id,
       businessName: "Ananya Textiles & Tailoring",
       businessType: "Tailor & Apparel",
@@ -2991,6 +2799,7 @@ async function seedDemoDataInternal() {
       isDemo: true
     },
     {
+      id: DEMO_ENTITY_IDS.BIZ_SECOND,
       vendorId: vendor.id,
       businessName: "Ananya Wholesale Threads & Lace",
       businessType: "Handloom Artisan",
@@ -3456,12 +3265,12 @@ async function seedDemoDataInternal() {
 }
 async function ensureExpandedLenderCohortSeeded() {
   const COHORT_SENTINEL_MOBILE = "+91 98201 55101";
-  const alreadySeeded = await db.select({ id: users.id }).from(users).where(eq6(users.mobile, COHORT_SENTINEL_MOBILE)).limit(1);
+  const alreadySeeded = await db.select({ id: users.id }).from(users).where(eq4(users.mobile, COHORT_SENTINEL_MOBILE)).limit(1);
   if (alreadySeeded.length > 0) return;
-  const [inst] = await db.select().from(institutions).where(eq6(institutions.registrationCode, "NBFC-MFI-2026-SK01")).limit(1);
-  const [lenderUser] = await db.select().from(users).where(eq6(users.mobile, DEMO_MOBILES.LENDER)).limit(1);
+  const [inst] = await db.select().from(institutions).where(eq4(institutions.registrationCode, "NBFC-MFI-2026-SK01")).limit(1);
+  const [lenderUser] = await db.select().from(users).where(eq4(users.mobile, DEMO_MOBILES.LENDER)).limit(1);
   if (!inst || !lenderUser) return;
-  const instProds = await db.select().from(loanProducts).where(eq6(loanProducts.institutionId, inst.id));
+  const instProds = await db.select().from(loanProducts).where(eq4(loanProducts.institutionId, inst.id));
   const prodMicro = instProds.find((p) => p.loanStructure === "MICROLOAN") || instProds[0];
   const prodEquip = instProds.find((p) => p.loanStructure === "TERM_LOAN") || instProds[0];
   if (!prodMicro || !prodEquip) return;
@@ -4056,7 +3865,7 @@ Application: ${spec.application.code}
     await recomputeBusinessIntelligence(biz.id, { emitAlerts: false });
   }
 }
-var DEMO_MOBILES, DEFAULT_CATEGORIES;
+var DEMO_ENTITY_IDS, DEMO_MOBILES, DEFAULT_CATEGORIES, activeDemoSeedPromise;
 var init_seedService = __esm({
   "src/server/services/seedService.ts"() {
     init_db();
@@ -4064,6 +3873,15 @@ var init_seedService = __esm({
     init_financialEngine();
     init_privateVault();
     init_outboxWorker();
+    DEMO_ENTITY_IDS = {
+      VENDOR_USER: "11111111-1111-4111-8111-111111111101",
+      LENDER_USER: "11111111-1111-4111-8111-111111111102",
+      ADMIN_USER: "11111111-1111-4111-8111-111111111103",
+      INSTITUTION: "22222222-2222-4222-8222-222222222201",
+      VENDOR: "33333333-3333-4333-8333-333333333301",
+      BIZ_MAIN: "44444444-4444-4444-8444-444444444401",
+      BIZ_SECOND: "44444444-4444-4444-8444-444444444402"
+    };
     DEMO_MOBILES = {
       VENDOR: "+91 98201 44510",
       LENDER: "+91 98201 77820",
@@ -4087,25 +3905,455 @@ var init_seedService = __esm({
       { name: "Loan Disbursal Reserve", type: "LOAN_DISBURSAL", isEssential: false },
       { name: "Loan Installment", type: "LOAN_REPAYMENT", isEssential: true }
     ];
+    activeDemoSeedPromise = null;
+  }
+});
+
+// src/server/services/ephemeralBridge.ts
+import crypto4 from "node:crypto";
+import { eq as eq5, inArray as inArray2 } from "drizzle-orm";
+async function signPayload(payloadB64) {
+  const secret = await getSigningSecret("session");
+  return crypto4.createHmac("sha256", secret).update(`ephemeral:${payloadB64}`).digest("base64url");
+}
+async function readSnapshotsFromCookie(req) {
+  if (!getDatabaseDiagnostics().isEphemeralFallback) {
+    return [];
+  }
+  const rawCookie = parseCookieHeader(req.headers.cookie)[EPHEMERAL_ACCOUNT_COOKIE];
+  if (!rawCookie) return [];
+  const parts = rawCookie.split(".");
+  if (parts.length !== 3 || parts[0] !== "ephem") return [];
+  const [, payloadB64, sig] = parts;
+  const expectedSig = await signPayload(payloadB64);
+  try {
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expBuf.length || !crypto4.timingSafeEqual(sigBuf, expBuf)) {
+      return [];
+    }
+    const decoded = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+    if (!Array.isArray(decoded.accounts)) return [];
+    return decoded.accounts.filter(
+      (acct) => acct && typeof acct.id === "string" && (acct.role === "VENDOR" || acct.role === "LENDER_OFFICER" || acct.role === "LENDER_ADMIN")
+    );
+  } catch {
+    return [];
+  }
+}
+async function syncEphemeralAccountCookie(req, res, userId) {
+  if (!getDatabaseDiagnostics().isEphemeralFallback) {
+    return;
+  }
+  const [userRow] = await db.select().from(users).where(eq5(users.id, userId)).limit(1);
+  if (!userRow || userRow.isDemo || userRow.role === "PLATFORM_ADMIN") {
+    return;
+  }
+  const role = userRow.role === "LENDER_OFFICER" || userRow.role === "LENDER_ADMIN" ? userRow.role : "VENDOR";
+  const [vendorRow] = await db.select().from(vendors).where(eq5(vendors.userId, userId)).limit(1);
+  const memberships = await db.select({ businessId: businessMemberships.businessId }).from(businessMemberships).where(eq5(businessMemberships.userId, userId));
+  const businessRows = memberships.length > 0 ? await db.select().from(businesses).where(inArray2(businesses.id, memberships.map((m) => m.businessId))) : [];
+  const snapshot = {
+    id: userRow.id,
+    username: userRow.username ?? null,
+    email: userRow.email ?? null,
+    mobile: userRow.mobile,
+    fullName: userRow.fullName,
+    passwordHash: userRow.passwordHash ?? null,
+    role,
+    language: userRow.language || "en",
+    vendor: vendorRow ? {
+      id: vendorRow.id,
+      onboardingStatus: vendorRow.onboardingStatus,
+      householdTrackingOptIn: vendorRow.householdTrackingOptIn,
+      badgeCode: vendorRow.badgeCode ?? null
+    } : null,
+    businesses: businessRows.map((b) => ({
+      id: b.id,
+      vendorId: b.vendorId,
+      businessName: b.businessName,
+      businessType: b.businessType,
+      location: b.location,
+      operatingDaysPerWeek: b.operatingDaysPerWeek,
+      operatingDays: b.operatingDays || ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+      operatingYears: b.operatingYears,
+      openingCashPaise: b.openingCashPaise,
+      openingBankPaise: b.openingBankPaise,
+      openingDate: b.openingDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+      cashReservedPaise: b.cashReservedPaise
+    })),
+    updatedAt: Date.now()
+  };
+  const existing = await readSnapshotsFromCookie(req);
+  const nextList = [snapshot, ...existing.filter((a) => a.id !== snapshot.id)].slice(
+    0,
+    MAX_EPHEMERAL_ACCOUNTS
+  );
+  const payloadB64 = Buffer.from(JSON.stringify({ accounts: nextList })).toString("base64url");
+  const sig = await signPayload(payloadB64);
+  const token = `ephem.${payloadB64}.${sig}`;
+  const cookieParts = [
+    `${EPHEMERAL_ACCOUNT_COOKIE}=${encodeURIComponent(token)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${60 * 60 * 24 * 7}`,
+    ...shouldUseSecureCookie(req) ? ["Secure"] : []
+  ];
+  appendSetCookie(res, cookieParts.join("; "));
+}
+async function rehydrateEphemeralAccountFromCookie(req, criteria) {
+  if (!getDatabaseDiagnostics().isEphemeralFallback) {
+    return null;
+  }
+  const snapshots = await readSnapshotsFromCookie(req);
+  if (snapshots.length === 0) return null;
+  const normIdentifier = criteria.identifier ? normalizeEmail(criteria.identifier) : null;
+  const normUsername = criteria.identifier ? normalizeUsername(criteria.identifier) : null;
+  const mobileSet = new Set(
+    (criteria.mobileCandidates || []).map((m) => normalizeMobileNumber(m))
+  );
+  const matched = snapshots.find((snap) => {
+    if (criteria.userId && snap.id === criteria.userId) return true;
+    if (normIdentifier && snap.email && normalizeEmail(snap.email) === normIdentifier) return true;
+    if (normUsername && snap.username && normalizeUsername(snap.username) === normUsername) {
+      return true;
+    }
+    if (mobileSet.size > 0 && snap.mobile) {
+      const candidates = buildMobileLookupCandidates(snap.mobile);
+      if (candidates.some((c) => mobileSet.has(normalizeMobileNumber(c)))) return true;
+    }
+    return false;
+  });
+  if (!matched) return null;
+  await ensureDefaultExpenseCategoriesSeeded();
+  await db.insert(users).values({
+    id: matched.id,
+    username: matched.username,
+    email: matched.email,
+    passwordHash: matched.passwordHash,
+    mobile: matched.mobile || "",
+    fullName: matched.fullName,
+    role: matched.role,
+    status: "ACTIVE",
+    language: matched.language || "en",
+    isDemo: false
+  }).onConflictDoNothing();
+  if (matched.vendor) {
+    await db.insert(vendors).values({
+      id: matched.vendor.id,
+      userId: matched.id,
+      onboardingStatus: matched.vendor.onboardingStatus || "PENDING",
+      householdTrackingOptIn: Boolean(matched.vendor.householdTrackingOptIn),
+      badgeCode: matched.vendor.badgeCode || "VND",
+      isDemo: false
+    }).onConflictDoNothing();
+  }
+  for (const biz of matched.businesses || []) {
+    await db.insert(businesses).values({
+      id: biz.id,
+      vendorId: biz.vendorId,
+      businessName: biz.businessName,
+      businessType: biz.businessType,
+      location: biz.location,
+      operatingDaysPerWeek: biz.operatingDaysPerWeek,
+      operatingDays: biz.operatingDays,
+      operatingYears: biz.operatingYears,
+      openingCashPaise: biz.openingCashPaise,
+      openingBankPaise: biz.openingBankPaise,
+      openingDate: biz.openingDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+      cashReservedPaise: biz.cashReservedPaise,
+      isDemo: false
+    }).onConflictDoNothing();
+    await db.insert(businessMemberships).values({
+      businessId: biz.id,
+      userId: matched.id,
+      memberRole: "OWNER"
+    }).onConflictDoNothing();
+  }
+  const [row] = await db.select().from(users).where(eq5(users.id, matched.id)).limit(1);
+  return row ?? null;
+}
+var EPHEMERAL_ACCOUNT_COOKIE, MAX_EPHEMERAL_ACCOUNTS;
+var init_ephemeralBridge = __esm({
+  "src/server/services/ephemeralBridge.ts"() {
+    init_db();
+    init_schema();
+    init_passwordAuth();
+    init_runtimeSecrets();
+    init_seedService();
+    EPHEMERAL_ACCOUNT_COOKIE = "samriddhi_ephemeral_acct";
+    MAX_EPHEMERAL_ACCOUNTS = 3;
+  }
+});
+
+// src/server/services/sessionAuth.ts
+import crypto5 from "node:crypto";
+import { eq as eq6, and as and2 } from "drizzle-orm";
+function extractRequestToken(req) {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    const bearer = authHeader.slice("Bearer ".length).trim();
+    if (bearer) return bearer;
+  }
+  const cookies = parseCookieHeader(req.headers.cookie);
+  if (cookies[SESSION_COOKIE_NAME]) {
+    return cookies[SESSION_COOKIE_NAME];
+  }
+  return null;
+}
+function setSessionCookie(req, res, token) {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${60 * 60 * 12}`
+  ];
+  if (shouldUseSecureCookie(req)) {
+    parts.push("Secure");
+  }
+  appendSetCookie(res, parts.join("; "));
+}
+function clearSessionCookie(req, res) {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    "Max-Age=0"
+  ];
+  if (shouldUseSecureCookie(req)) {
+    parts.push("Secure");
+  }
+  appendSetCookie(res, parts.join("; "));
+}
+async function issueSessionToken(userId, role) {
+  const signingKey = await getSigningSecret("session");
+  const exp = Math.floor(Date.now() / 1e3) + 60 * 60 * 12;
+  const payloadB64 = Buffer.from(JSON.stringify({ sub: userId, role, exp })).toString("base64url");
+  const sig = crypto5.createHmac("sha256", signingKey).update(payloadB64).digest("base64url");
+  return `samriddhi.${payloadB64}.${sig}`;
+}
+async function verifySessionToken(token) {
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts[0] !== "samriddhi") return null;
+  const [, payloadB64, sig] = parts;
+  const signingKey = await getSigningSecret("session");
+  const expectedSig = crypto5.createHmac("sha256", signingKey).update(payloadB64).digest("base64url");
+  try {
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expBuf.length || !crypto5.timingSafeEqual(sigBuf, expBuf)) {
+      return null;
+    }
+    const decoded = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+    if (!decoded.sub || decoded.exp < Math.floor(Date.now() / 1e3)) {
+      return null;
+    }
+    return { sub: decoded.sub, role: decoded.role };
+  } catch {
+    return null;
+  }
+}
+async function hashOtpCode(mobile, code) {
+  const signingKey = await getSigningSecret("session");
+  return crypto5.createHmac("sha256", signingKey).update(`${mobile}:${code}`).digest("hex");
+}
+async function resolveUserWithEphemeralFallback(req, lookup) {
+  const rows = lookup.userId ? await db.select().from(users).where(eq6(users.id, lookup.userId)).limit(1) : lookup.firebaseUid ? await db.select().from(users).where(eq6(users.firebaseUid, lookup.firebaseUid)).limit(1) : [];
+  if (rows.length > 0) {
+    return rows[0];
+  }
+  if (!getDatabaseDiagnostics().isEphemeralFallback) {
+    return null;
+  }
+  if (lookup.userId === DEMO_ENTITY_IDS.VENDOR_USER || lookup.userId === DEMO_ENTITY_IDS.LENDER_USER) {
+    await ensureDemoDataSeeded();
+    const seededRows = await db.select().from(users).where(eq6(users.id, lookup.userId)).limit(1);
+    return seededRows[0] ?? null;
+  }
+  if (lookup.userId) {
+    return await rehydrateEphemeralAccountFromCookie(req, { userId: lookup.userId });
+  }
+  return null;
+}
+async function assertBusinessAccess(userId, businessId) {
+  const cacheKey = `biz-access:${userId}:${businessId}`;
+  const cached = serverResponseCache.get(cacheKey);
+  if (cached !== void 0) return cached;
+  const membership = await db.select({ id: businessMemberships.id }).from(businessMemberships).where(and2(eq6(businessMemberships.businessId, businessId), eq6(businessMemberships.userId, userId))).limit(1);
+  const allowed = membership.length > 0;
+  if (allowed) {
+    serverResponseCache.set(cacheKey, true, 6e4, [`user:${userId}`, `biz:${businessId}`]);
+  }
+  return allowed;
+}
+async function resolveInstitutionForUser(userId) {
+  const cacheKey = `inst-member:${userId}`;
+  const cached = serverResponseCache.get(cacheKey);
+  if (cached !== void 0) return cached;
+  const rows = await db.select({ institutionId: institutionMembers.institutionId }).from(institutionMembers).where(eq6(institutionMembers.userId, userId)).limit(1);
+  const instId = rows[0]?.institutionId ?? null;
+  serverResponseCache.set(cacheKey, instId, 6e4, [`user:${userId}`]);
+  return instId;
+}
+var SESSION_COOKIE_NAME, requireAuth, requireRole;
+var init_sessionAuth = __esm({
+  "src/server/services/sessionAuth.ts"() {
+    init_db();
+    init_schema();
+    init_firebase_admin();
+    init_responseCache();
+    init_runtimeSecrets();
+    init_passwordAuth();
+    init_seedService();
+    init_ephemeralBridge();
+    SESSION_COOKIE_NAME = "samriddhi_session";
+    requireAuth = async (req, res, next) => {
+      try {
+        const token = extractRequestToken(req);
+        if (!token) {
+          return res.status(401).json({ error: "Unauthorized: Missing Bearer token or session cookie." });
+        }
+        let userId = null;
+        let firebaseUid = null;
+        if (token.startsWith("samriddhi.")) {
+          const verified = await verifySessionToken(token);
+          if (!verified) {
+            return res.status(401).json({ error: "Unauthorized: Invalid or expired session token." });
+          }
+          userId = verified.sub;
+        } else {
+          const decoded = await verifyFirebaseIdToken(token);
+          firebaseUid = decoded.uid;
+        }
+        const cacheKey = userId ? `auth:uid:${userId}` : `auth:fb:${firebaseUid}`;
+        let authUser = serverResponseCache.get(cacheKey);
+        if (!authUser) {
+          const row = await resolveUserWithEphemeralFallback(req, { userId, firebaseUid });
+          if (!row) {
+            return res.status(401).json({ error: "Unauthorized: User account not registered." });
+          }
+          authUser = {
+            id: row.id,
+            firebaseUid: row.firebaseUid,
+            email: row.email,
+            mobile: row.mobile,
+            fullName: row.fullName,
+            role: row.role,
+            status: row.status,
+            language: row.language,
+            accessibilityPrefs: row.accessibilityPrefs || {
+              highContrast: false,
+              largeText: false,
+              simplifiedMode: false
+            },
+            isDemo: row.isDemo
+          };
+          serverResponseCache.set(cacheKey, authUser, 3e4, [`user:${row.id}`]);
+        }
+        if (authUser.status === "SUSPENDED") {
+          return res.status(403).json({ error: "Forbidden: Account is suspended." });
+        }
+        req.authUser = authUser;
+        return next();
+      } catch (err) {
+        console.error("Auth verification failed:", err);
+        return res.status(401).json({ error: "Unauthorized: Token verification failed." });
+      }
+    };
+    requireRole = (...allowedRoles) => {
+      return (req, res, next) => {
+        if (!req.authUser) {
+          return res.status(401).json({ error: "Unauthorized" });
+        }
+        if (!allowedRoles.includes(req.authUser.role)) {
+          return res.status(403).json({
+            error: `Forbidden: Role ${req.authUser.role} is not permitted for this endpoint.`
+          });
+        }
+        return next();
+      };
+    };
+  }
+});
+
+// src/server/services/adminAccess.ts
+import crypto6 from "node:crypto";
+import { and as and3, eq as eq7 } from "drizzle-orm";
+function normalizeAdminEmail(email) {
+  return String(email || "").trim().toLowerCase();
+}
+function getEnvAuthorizedAdminEmails() {
+  const raw = process.env.ADMIN_ALLOWED_EMAILS || "";
+  return raw.split(",").map((entry) => entry.trim().toLowerCase()).filter((entry) => entry.includes("@"));
+}
+async function isAuthorizedAdminEmail(email) {
+  const normalized = normalizeAdminEmail(email);
+  if (!normalized || !normalized.includes("@")) {
+    return false;
+  }
+  if (getEnvAuthorizedAdminEmails().includes(normalized)) {
+    return true;
+  }
+  await ensureDatabaseReady();
+  const rows = await db.select({ id: authorizedAdmins.id }).from(authorizedAdmins).where(and3(eq7(authorizedAdmins.email, normalized), eq7(authorizedAdmins.isActive, true))).limit(1);
+  return rows.length > 0;
+}
+async function hasAnyAuthorizedAdminAllowlist() {
+  if (getEnvAuthorizedAdminEmails().length > 0) {
+    return true;
+  }
+  await ensureDatabaseReady();
+  const rows = await db.select({ id: authorizedAdmins.id }).from(authorizedAdmins).where(eq7(authorizedAdmins.isActive, true)).limit(1);
+  return rows.length > 0;
+}
+function isAdminAccessKeyConfigured() {
+  return Boolean(process.env.ADMIN_ACCESS_KEY && process.env.ADMIN_ACCESS_KEY.trim().length >= 8);
+}
+function verifyAdminAccessKey(providedKey) {
+  const configured = process.env.ADMIN_ACCESS_KEY;
+  if (!configured || configured.trim().length < 8) {
+    return false;
+  }
+  const providedBuf = Buffer.from(providedKey.trim(), "utf8");
+  const configuredBuf = Buffer.from(configured.trim(), "utf8");
+  if (providedBuf.length !== configuredBuf.length) {
+    return false;
+  }
+  return crypto6.timingSafeEqual(providedBuf, configuredBuf);
+}
+var init_adminAccess = __esm({
+  "src/server/services/adminAccess.ts"() {
+    init_db();
+    init_schema();
   }
 });
 
 // src/server/routes/authAndBusiness.ts
 import express from "express";
 import { z } from "zod";
-import { eq as eq7, desc as desc2, and as and4, inArray as inArray2, or } from "drizzle-orm";
-import crypto6 from "crypto";
+import { eq as eq8, desc as desc2, and as and4, inArray as inArray3, or } from "drizzle-orm";
+import crypto7 from "crypto";
+async function issueAuthenticatedSessionResponse(req, res, userId, role, statusCode = 200) {
+  const token = await issueSessionToken(userId, role);
+  setSessionCookie(req, res, token);
+  await syncEphemeralAccountCookie(req, res, userId);
+  const session = await buildSessionPayload(userId);
+  return res.status(statusCode).json({ token, ...session });
+}
 async function buildSessionPayload(userId) {
-  const [user] = await db.select().from(users).where(eq7(users.id, userId)).limit(1);
+  const [user] = await db.select().from(users).where(eq8(users.id, userId)).limit(1);
   if (!user) return null;
-  const [vendor] = await db.select().from(vendors).where(eq7(vendors.userId, userId)).limit(1);
-  const memberships = await db.select().from(businessMemberships).where(eq7(businessMemberships.userId, userId));
+  const [vendor] = await db.select().from(vendors).where(eq8(vendors.userId, userId)).limit(1);
+  const memberships = await db.select().from(businessMemberships).where(eq8(businessMemberships.userId, userId));
   const businessIds = memberships.map((m) => m.businessId);
-  const userBusinesses = businessIds.length > 0 ? await db.select().from(businesses).where(inArray2(businesses.id, businessIds)).orderBy(businesses.createdAt) : [];
-  const [instMember] = await db.select().from(institutionMembers).where(eq7(institutionMembers.userId, userId)).limit(1);
+  const userBusinesses = businessIds.length > 0 ? await db.select().from(businesses).where(inArray3(businesses.id, businessIds)).orderBy(businesses.createdAt) : [];
+  const [instMember] = await db.select().from(institutionMembers).where(eq8(institutionMembers.userId, userId)).limit(1);
   let institution = null;
   if (instMember) {
-    const [instRow] = await db.select().from(institutions).where(eq7(institutions.id, instMember.institutionId)).limit(1);
+    const [instRow] = await db.select().from(institutions).where(eq8(institutions.id, instMember.institutionId)).limit(1);
     institution = instRow || null;
   }
   return {
@@ -4141,6 +4389,7 @@ var init_authAndBusiness = __esm({
     init_adminAccess();
     init_passwordAuth();
     init_responseCache();
+    init_ephemeralBridge();
     init_seedService();
     init_financialEngine();
     init_outboxWorker();
@@ -4161,7 +4410,7 @@ var init_authAndBusiness = __esm({
         }
         const canonicalMobile = normalizeMobileNumber(parsed.data.mobile);
         const lookupList = buildMobileLookupCandidates(parsed.data.mobile);
-        const otpCode = String(crypto6.randomInt(1e5, 999999));
+        const otpCode = String(crypto7.randomInt(1e5, 999999));
         const codeHash = await hashOtpCode(canonicalMobile, otpCode);
         const expiresAt = new Date(Date.now() + 10 * 60 * 1e3);
         await db.insert(otpVerifications).values({
@@ -4170,7 +4419,7 @@ var init_authAndBusiness = __esm({
           demoCodePreview: otpCode,
           expiresAt
         });
-        const existing = await db.select().from(users).where(inArray2(users.mobile, lookupList)).limit(1);
+        const existing = await db.select().from(users).where(inArray3(users.mobile, lookupList)).limit(1);
         if (existing.length === 0) {
           await db.insert(users).values({
             mobile: canonicalMobile,
@@ -4210,7 +4459,7 @@ var init_authAndBusiness = __esm({
         const canonicalMobile = normalizeMobileNumber(mobile);
         const lookupList = buildMobileLookupCandidates(mobile);
         const expectedHash = await hashOtpCode(canonicalMobile, code);
-        const otpRows = await db.select().from(otpVerifications).where(inArray2(otpVerifications.mobile, lookupList)).orderBy(desc2(otpVerifications.createdAt)).limit(1);
+        const otpRows = await db.select().from(otpVerifications).where(inArray3(otpVerifications.mobile, lookupList)).orderBy(desc2(otpVerifications.createdAt)).limit(1);
         const latestOtp = otpRows[0];
         let verifiedViaDb = false;
         if (latestOtp && latestOtp.expiresAt.getTime() >= Date.now()) {
@@ -4230,9 +4479,12 @@ var init_authAndBusiness = __esm({
           }
         }
         if (verifiedViaDb && latestOtp) {
-          await db.update(otpVerifications).set({ verifiedAt: /* @__PURE__ */ new Date() }).where(eq7(otpVerifications.id, latestOtp.id));
+          await db.update(otpVerifications).set({ verifiedAt: /* @__PURE__ */ new Date() }).where(eq8(otpVerifications.id, latestOtp.id));
         }
-        let [user] = await db.select().from(users).where(inArray2(users.mobile, lookupList)).limit(1);
+        let [user] = await db.select().from(users).where(inArray3(users.mobile, lookupList)).limit(1);
+        if (!user) {
+          user = await rehydrateEphemeralAccountFromCookie(req, { mobileCandidates: lookupList }) ?? void 0;
+        }
         if (!user) {
           [user] = await db.insert(users).values({
             mobile: canonicalMobile,
@@ -4242,12 +4494,9 @@ var init_authAndBusiness = __esm({
             language: "en"
           }).returning();
         } else if (user.status === "PENDING_VERIFICATION") {
-          [user] = await db.update(users).set({ status: "ACTIVE", mobile: canonicalMobile, updatedAt: /* @__PURE__ */ new Date() }).where(eq7(users.id, user.id)).returning();
+          [user] = await db.update(users).set({ status: "ACTIVE", mobile: canonicalMobile, updatedAt: /* @__PURE__ */ new Date() }).where(eq8(users.id, user.id)).returning();
         }
-        const token = await issueSessionToken(user.id, user.role);
-        setSessionCookie(req, res, token);
-        const session = await buildSessionPayload(user.id);
-        return res.json({ token, ...session });
+        return await issueAuthenticatedSessionResponse(req, res, user.id, user.role, 200);
       } catch (err) {
         console.error("auth/verify-otp error:", err);
         return res.status(500).json({ error: "Failed to verify OTP." });
@@ -4279,7 +4528,7 @@ var init_authAndBusiness = __esm({
         const fullName = parsed.data.fullName.trim();
         const mobileRaw = (parsed.data.mobile || "").trim();
         const mobile = mobileRaw.length >= 8 ? normalizeMobileNumber(mobileRaw) : "";
-        const existing = await db.select({ id: users.id, username: users.username, email: users.email }).from(users).where(or(eq7(users.username, username), eq7(users.email, email)));
+        const existing = await db.select({ id: users.id, username: users.username, email: users.email }).from(users).where(or(eq8(users.username, username), eq8(users.email, email)));
         if (existing.some((u) => (u.username || "").toLowerCase() === username)) {
           return res.status(409).json({ error: `Username "${username}" is already taken.` });
         }
@@ -4307,10 +4556,7 @@ var init_authAndBusiness = __esm({
           entityId: createdUser.id,
           metadata: { username, email, role: createdUser.role }
         });
-        const token = await issueSessionToken(createdUser.id, createdUser.role);
-        setSessionCookie(req, res, token);
-        const session = await buildSessionPayload(createdUser.id);
-        return res.status(201).json({ token, ...session });
+        return await issueAuthenticatedSessionResponse(req, res, createdUser.id, createdUser.role, 201);
       } catch (err) {
         console.error("auth/signup error:", err);
         return res.status(500).json({ error: "Failed to create account." });
@@ -4327,7 +4573,13 @@ var init_authAndBusiness = __esm({
           return res.status(400).json({ error: "Email or username and password are required." });
         }
         const identifier = parsed.data.identifier.trim().toLowerCase();
-        const matches = await db.select().from(users).where(or(eq7(users.email, identifier), eq7(users.username, identifier))).limit(2);
+        let matches = await db.select().from(users).where(or(eq8(users.email, identifier), eq8(users.username, identifier))).limit(2);
+        if (matches.length === 0) {
+          const hydrated = await rehydrateEphemeralAccountFromCookie(req, { identifier });
+          if (hydrated) {
+            matches = [hydrated];
+          }
+        }
         const user = matches.find((u) => Boolean(u.passwordHash)) || matches[0];
         if (!user) {
           return res.status(401).json({ error: "Invalid username/email or password." });
@@ -4357,10 +4609,7 @@ var init_authAndBusiness = __esm({
           entityType: "USER",
           entityId: user.id
         });
-        const token = await issueSessionToken(user.id, user.role);
-        setSessionCookie(req, res, token);
-        const session = await buildSessionPayload(user.id);
-        return res.json({ token, ...session });
+        return await issueAuthenticatedSessionResponse(req, res, user.id, user.role, 200);
       } catch (err) {
         console.error("auth/login error:", err);
         return res.status(500).json({ error: "Login failed." });
@@ -4402,7 +4651,7 @@ var init_authAndBusiness = __esm({
             });
           }
         }
-        const existing = await db.select().from(users).where(eq7(users.firebaseUid, uid)).limit(1);
+        const existing = await db.select().from(users).where(eq8(users.firebaseUid, uid)).limit(1);
         let user = existing[0];
         if (!user) {
           const [inserted] = await db.insert(users).values({
@@ -4433,10 +4682,10 @@ var init_authAndBusiness = __esm({
           }
         } else if (parsed.data.preferredRole && parsed.data.preferredRole !== user.role) {
           if (parsed.data.preferredRole === "PLATFORM_ADMIN") {
-            const [updated] = await db.update(users).set({ role: "PLATFORM_ADMIN", email, updatedAt: /* @__PURE__ */ new Date() }).where(eq7(users.id, user.id)).returning();
+            const [updated] = await db.update(users).set({ role: "PLATFORM_ADMIN", email, updatedAt: /* @__PURE__ */ new Date() }).where(eq8(users.id, user.id)).returning();
             user = updated;
           } else {
-            const [updated] = await db.update(users).set({ role: parsed.data.preferredRole, updatedAt: /* @__PURE__ */ new Date() }).where(eq7(users.id, user.id)).returning();
+            const [updated] = await db.update(users).set({ role: parsed.data.preferredRole, updatedAt: /* @__PURE__ */ new Date() }).where(eq8(users.id, user.id)).returning();
             user = updated;
           }
           serverResponseCache.invalidateTag(`user:${user.id}`);
@@ -4448,10 +4697,7 @@ var init_authAndBusiness = __esm({
             });
           }
         }
-        const token = await issueSessionToken(user.id, user.role);
-        setSessionCookie(req, res, token);
-        const session = await buildSessionPayload(user.id);
-        return res.json({ token, ...session });
+        return await issueAuthenticatedSessionResponse(req, res, user.id, user.role, 200);
       } catch (err) {
         console.error("auth/firebase-session error:", err);
         return res.status(401).json({ error: "Firebase authentication verification failed." });
@@ -4532,7 +4778,7 @@ var init_authAndBusiness = __esm({
             isActive: true
           }).onConflictDoNothing();
         }
-        let [adminUser] = await db.select().from(users).where(and4(eq7(users.email, email), eq7(users.isDemo, false))).limit(1);
+        let [adminUser] = await db.select().from(users).where(and4(eq8(users.email, email), eq8(users.isDemo, false))).limit(1);
         if (!adminUser) {
           [adminUser] = await db.insert(users).values({
             email,
@@ -4544,7 +4790,7 @@ var init_authAndBusiness = __esm({
             isDemo: false
           }).returning();
         } else if (adminUser.role !== "PLATFORM_ADMIN") {
-          [adminUser] = await db.update(users).set({ role: "PLATFORM_ADMIN", status: "ACTIVE", updatedAt: /* @__PURE__ */ new Date() }).where(eq7(users.id, adminUser.id)).returning();
+          [adminUser] = await db.update(users).set({ role: "PLATFORM_ADMIN", status: "ACTIVE", updatedAt: /* @__PURE__ */ new Date() }).where(eq8(users.id, adminUser.id)).returning();
           serverResponseCache.invalidateTag(`user:${adminUser.id}`);
         }
         await db.insert(auditLogs).values({
@@ -4577,7 +4823,7 @@ var init_authAndBusiness = __esm({
           return res.status(400).json({ error: "Demo mode supports only Vendor and Lender showcases." });
         }
         const mobileTarget = parsed.data.role === "VENDOR" ? DEMO_MOBILES.VENDOR : DEMO_MOBILES.LENDER;
-        const [user] = await db.select().from(users).where(eq7(users.mobile, mobileTarget)).limit(1);
+        const [user] = await db.select().from(users).where(eq8(users.mobile, mobileTarget)).limit(1);
         if (!user) {
           return res.status(404).json({ error: "Demo user not initialized." });
         }
@@ -4600,19 +4846,22 @@ var init_authAndBusiness = __esm({
         if (!token) {
           return res.json({ authenticated: false, user: null });
         }
-        let userId = null;
+        let resolvedUserId = null;
         if (token.startsWith("samriddhi.")) {
           const verified = await verifySessionToken(token);
-          userId = verified?.sub || null;
+          if (verified?.sub) {
+            const userRow = await resolveUserWithEphemeralFallback(req, { userId: verified.sub });
+            resolvedUserId = userRow?.id || null;
+          }
         } else {
           const decoded = await verifyFirebaseIdToken(token);
-          const rows = await db.select({ id: users.id }).from(users).where(eq7(users.firebaseUid, decoded.uid)).limit(1);
-          userId = rows[0]?.id || null;
+          const userRow = await resolveUserWithEphemeralFallback(req, { firebaseUid: decoded.uid });
+          resolvedUserId = userRow?.id || null;
         }
-        if (!userId) {
+        if (!resolvedUserId) {
           return res.json({ authenticated: false, user: null });
         }
-        const session = await buildSessionPayload(userId);
+        const session = await buildSessionPayload(resolvedUserId);
         if (!session || session.user.status === "SUSPENDED") {
           return res.json({ authenticated: false, user: null });
         }
@@ -4658,15 +4907,15 @@ var init_authAndBusiness = __esm({
           ...data.language ? { language: data.language } : {},
           ...data.accessibilityPrefs ? { accessibilityPrefs: data.accessibilityPrefs } : {},
           updatedAt: /* @__PURE__ */ new Date()
-        }).where(eq7(users.id, uid));
+        }).where(eq8(users.id, uid));
         if (data.householdTrackingOptIn !== void 0 || data.onboardingStatus !== void 0) {
-          const [existingVendor] = await db.select().from(vendors).where(eq7(vendors.userId, uid)).limit(1);
+          const [existingVendor] = await db.select().from(vendors).where(eq8(vendors.userId, uid)).limit(1);
           if (existingVendor) {
             await db.update(vendors).set({
               ...data.householdTrackingOptIn !== void 0 ? { householdTrackingOptIn: data.householdTrackingOptIn } : {},
               ...data.onboardingStatus ? { onboardingStatus: data.onboardingStatus } : {},
               updatedAt: /* @__PURE__ */ new Date()
-            }).where(eq7(vendors.id, existingVendor.id));
+            }).where(eq8(vendors.id, existingVendor.id));
           } else {
             await db.insert(vendors).values({
               userId: uid,
@@ -4677,6 +4926,7 @@ var init_authAndBusiness = __esm({
           }
         }
         serverResponseCache.invalidateTag(`user:${uid}`);
+        await syncEphemeralAccountCookie(req, res, uid);
         const session = await buildSessionPayload(uid);
         return res.json(session);
       } catch (err) {
@@ -4694,7 +4944,7 @@ var init_authAndBusiness = __esm({
     authAndBusinessRouter.post("/vendor", requireAuth, async (req, res) => {
       try {
         const uid = req.authUser.id;
-        const [existing] = await db.select().from(vendors).where(eq7(vendors.userId, uid)).limit(1);
+        const [existing] = await db.select().from(vendors).where(eq8(vendors.userId, uid)).limit(1);
         if (existing) {
           return res.json({ vendor: existing });
         }
@@ -4702,8 +4952,9 @@ var init_authAndBusiness = __esm({
           userId: uid,
           onboardingStatus: "PENDING",
           householdTrackingOptIn: false,
-          badgeCode: `VND-${crypto6.randomInt(100, 999)}`
+          badgeCode: `VND-${crypto7.randomInt(100, 999)}`
         }).returning();
+        await syncEphemeralAccountCookie(req, res, uid);
         return res.status(201).json({ vendor: created });
       } catch (err) {
         console.error("POST /vendor error:", err);
@@ -4717,13 +4968,13 @@ var init_authAndBusiness = __esm({
           return res.status(400).json({ error: "Please provide valid business details." });
         }
         const uid = req.authUser.id;
-        let [vendor] = await db.select().from(vendors).where(eq7(vendors.userId, uid)).limit(1);
+        let [vendor] = await db.select().from(vendors).where(eq8(vendors.userId, uid)).limit(1);
         if (!vendor) {
           [vendor] = await db.insert(vendors).values({
             userId: uid,
             onboardingStatus: "PENDING",
             householdTrackingOptIn: false,
-            badgeCode: `VND-${crypto6.randomInt(100, 999)}`
+            badgeCode: `VND-${crypto7.randomInt(100, 999)}`
           }).returning();
         }
         const createdBiz = await db.transaction(async (tx) => {
@@ -4754,6 +5005,7 @@ var init_authAndBusiness = __esm({
           return biz;
         });
         await recomputeBusinessIntelligence(createdBiz.id, { emitAlerts: false });
+        await syncEphemeralAccountCookie(req, res, uid);
         const session = await buildSessionPayload(uid);
         return res.status(201).json({ business: createdBiz, ...session });
       } catch (err) {
@@ -4763,9 +5015,9 @@ var init_authAndBusiness = __esm({
     });
     authAndBusinessRouter.get("/businesses", requireAuth, async (req, res) => {
       try {
-        const memberships = await db.select().from(businessMemberships).where(eq7(businessMemberships.userId, req.authUser.id));
+        const memberships = await db.select().from(businessMemberships).where(eq8(businessMemberships.userId, req.authUser.id));
         if (memberships.length === 0) return res.json({ businesses: [] });
-        const rows = await db.select().from(businesses).where(inArray2(businesses.id, memberships.map((m) => m.businessId))).orderBy(businesses.createdAt);
+        const rows = await db.select().from(businesses).where(inArray3(businesses.id, memberships.map((m) => m.businessId))).orderBy(businesses.createdAt);
         return res.json({ businesses: rows });
       } catch (err) {
         console.error("GET /businesses error:", err);
@@ -4798,7 +5050,7 @@ var init_authAndBusiness = __esm({
           ...data.operatingDays ? { operatingDays: data.operatingDays, operatingDaysPerWeek: data.operatingDays.length } : {},
           ...data.operatingYears !== void 0 ? { operatingYears: data.operatingYears } : {},
           updatedAt: /* @__PURE__ */ new Date()
-        }).where(eq7(businesses.id, businessId)).returning();
+        }).where(eq8(businesses.id, businessId)).returning();
         const session = await buildSessionPayload(req.authUser.id);
         return res.json({ business: updated, ...session });
       } catch (err) {
@@ -4821,7 +5073,7 @@ var init_authAndBusiness = __esm({
         if (!parsed.success) {
           return res.status(400).json({ error: "Valid institution name, registration code, and location are required." });
         }
-        const existingMember = await db.select().from(institutionMembers).where(eq7(institutionMembers.userId, req.authUser.id)).limit(1);
+        const existingMember = await db.select().from(institutionMembers).where(eq8(institutionMembers.userId, req.authUser.id)).limit(1);
         if (existingMember.length > 0) {
           return res.status(409).json({ error: "Account is already assigned to an institution." });
         }
@@ -4901,7 +5153,7 @@ var init_authAndBusiness = __esm({
             openingBankPaise: rupeesToPaise(openingBankRupees),
             openingDate: startDate,
             updatedAt: /* @__PURE__ */ new Date()
-          }).where(eq7(businesses.id, businessId)).returning();
+          }).where(eq8(businesses.id, businessId)).returning();
           await tx.insert(dataSources).values({
             businessId,
             sourceType: "OPENING_BALANCE",
@@ -4920,6 +5172,7 @@ var init_authAndBusiness = __esm({
           return biz;
         });
         await recomputeBusinessIntelligence(businessId, { emitAlerts: false });
+        await syncEphemeralAccountCookie(req, res, req.authUser.id);
         return res.json({ business: updatedBiz });
       } catch (err) {
         console.error("POST /cashbook/opening error:", err);
@@ -4946,7 +5199,7 @@ var init_authAndBusiness = __esm({
           const [updated] = await db.update(businesses).set({
             cashReservedPaise: rupeesToPaise(parsed.data.amountRupees),
             updatedAt: /* @__PURE__ */ new Date()
-          }).where(eq7(businesses.id, businessId)).returning();
+          }).where(eq8(businesses.id, businessId)).returning();
           return res.json({ business: updated });
         } catch (err) {
           console.error("POST /reserve error:", err);
@@ -4956,7 +5209,7 @@ var init_authAndBusiness = __esm({
     );
     authAndBusinessRouter.get("/notifications", requireAuth, async (req, res) => {
       try {
-        const rows = await db.select().from(notifications).where(eq7(notifications.userId, req.authUser.id)).orderBy(desc2(notifications.createdAt)).limit(30);
+        const rows = await db.select().from(notifications).where(eq8(notifications.userId, req.authUser.id)).orderBy(desc2(notifications.createdAt)).limit(30);
         return res.json({ notifications: rows });
       } catch (err) {
         console.error("GET /notifications error:", err);
@@ -4968,7 +5221,7 @@ var init_authAndBusiness = __esm({
       requireAuth,
       async (req, res) => {
         try {
-          const [updated] = await db.update(notifications).set({ readAt: /* @__PURE__ */ new Date(), updatedAt: /* @__PURE__ */ new Date() }).where(and4(eq7(notifications.id, req.params.id), eq7(notifications.userId, req.authUser.id))).returning();
+          const [updated] = await db.update(notifications).set({ readAt: /* @__PURE__ */ new Date(), updatedAt: /* @__PURE__ */ new Date() }).where(and4(eq8(notifications.id, req.params.id), eq8(notifications.userId, req.authUser.id))).returning();
           return res.json({ notification: updated || null });
         } catch (err) {
           console.error("PATCH /notifications/:id/read error:", err);
@@ -4982,7 +5235,7 @@ var init_authAndBusiness = __esm({
 // src/server/routes/cashbookAndPlans.ts
 import express2 from "express";
 import { z as z2 } from "zod";
-import { eq as eq8, desc as desc3, asc as asc2, and as and5, inArray as inArray3 } from "drizzle-orm";
+import { eq as eq9, desc as desc3, asc as asc2, and as and5, inArray as inArray4 } from "drizzle-orm";
 var Router2, cashbookAndPlansRouter, createTxSchema, reverseTxSchema, createReceivableSchema, createPayableSchema, dailyCloseSchema, saveCashPlanSchema;
 var init_cashbookAndPlans = __esm({
   "src/server/routes/cashbookAndPlans.ts"() {
@@ -5004,12 +5257,12 @@ var init_cashbookAndPlans = __esm({
           if (!hasAccess) {
             return res.status(403).json({ error: "Forbidden: Business access denied." });
           }
-          const [biz] = await db.select().from(businesses).where(eq8(businesses.id, businessId)).limit(1);
+          const [biz] = await db.select().from(businesses).where(eq9(businesses.id, businessId)).limit(1);
           if (!biz) return res.status(404).json({ error: "Business not found." });
           const { summary, intelligence } = await recomputeBusinessIntelligence(businessId, {
             emitAlerts: false
           });
-          const activeLoans = await db.select().from(loans).where(and5(eq8(loans.businessId, businessId), eq8(loans.status, "DISBURSED")));
+          const activeLoans = await db.select().from(loans).where(and5(eq9(loans.businessId, businessId), eq9(loans.status, "DISBURSED")));
           let nextRepayment = null;
           let totalOutstandingPrincipalPaise = 0;
           if (activeLoans.length > 0) {
@@ -5017,7 +5270,7 @@ var init_cashbookAndPlans = __esm({
               (sum, l) => sum + Math.max(0, l.outstandingPrincipalPaise),
               0
             );
-            const scheds = await db.select().from(repaymentSchedules).where(inArray3(repaymentSchedules.loanId, activeLoans.map((l) => l.id))).orderBy(asc2(repaymentSchedules.dueDate));
+            const scheds = await db.select().from(repaymentSchedules).where(inArray4(repaymentSchedules.loanId, activeLoans.map((l) => l.id))).orderBy(asc2(repaymentSchedules.dueDate));
             const nextSched = scheds.find((s) => s.status !== "CONFIRMED");
             if (nextSched) {
               const parentLoan = activeLoans.find((l) => l.id === nextSched.loanId);
@@ -5033,9 +5286,9 @@ var init_cashbookAndPlans = __esm({
               };
             }
           }
-          const recentDailyCloses = await db.select().from(dailyCloses).where(eq8(dailyCloses.businessId, businessId)).orderBy(desc3(dailyCloses.closeDate)).limit(3);
-          const pendingReceivables = await db.select().from(receivables).where(and5(eq8(receivables.businessId, businessId), eq8(receivables.status, "PENDING")));
-          const openPayables = await db.select().from(supplierPayables).where(and5(eq8(supplierPayables.businessId, businessId), eq8(supplierPayables.status, "OPEN")));
+          const recentDailyCloses = await db.select().from(dailyCloses).where(eq9(dailyCloses.businessId, businessId)).orderBy(desc3(dailyCloses.closeDate)).limit(3);
+          const pendingReceivables = await db.select().from(receivables).where(and5(eq9(receivables.businessId, businessId), eq9(receivables.status, "PENDING")));
+          const openPayables = await db.select().from(supplierPayables).where(and5(eq9(supplierPayables.businessId, businessId), eq9(supplierPayables.status, "OPEN")));
           return res.json({
             business: biz,
             summary,
@@ -5063,7 +5316,7 @@ var init_cashbookAndPlans = __esm({
           if (!hasAccess) {
             return res.status(403).json({ error: "Forbidden: Business access denied." });
           }
-          const rows = await db.select().from(transactions).where(eq8(transactions.businessId, businessId)).orderBy(desc3(transactions.entryDate), desc3(transactions.createdAt)).limit(200);
+          const rows = await db.select().from(transactions).where(eq9(transactions.businessId, businessId)).orderBy(desc3(transactions.entryDate), desc3(transactions.createdAt)).limit(200);
           return res.json({ transactions: rows });
         } catch (err) {
           console.error("GET /transactions error:", err);
@@ -5099,13 +5352,13 @@ var init_cashbookAndPlans = __esm({
         if (!hasAccess) {
           return res.status(403).json({ error: "Forbidden: Business ownership check failed." });
         }
-        const [biz] = await db.select().from(businesses).where(eq8(businesses.id, input.businessId)).limit(1);
+        const [biz] = await db.select().from(businesses).where(eq9(businesses.id, input.businessId)).limit(1);
         if (!biz) return res.status(404).json({ error: "Business not found." });
         if (input.idempotencyKey) {
           const existing = await db.select().from(transactions).where(
             and5(
-              eq8(transactions.businessId, input.businessId),
-              eq8(transactions.idempotencyKey, input.idempotencyKey)
+              eq9(transactions.businessId, input.businessId),
+              eq9(transactions.idempotencyKey, input.idempotencyKey)
             )
           ).limit(1);
           if (existing.length > 0) {
@@ -5185,7 +5438,7 @@ var init_cashbookAndPlans = __esm({
         try {
           const parsed = reverseTxSchema.safeParse(req.body || {});
           const reason = parsed.success ? parsed.data.reason : "Vendor entry correction";
-          const [orig] = await db.select().from(transactions).where(eq8(transactions.id, req.params.id)).limit(1);
+          const [orig] = await db.select().from(transactions).where(eq9(transactions.id, req.params.id)).limit(1);
           if (!orig) return res.status(404).json({ error: "Transaction not found." });
           if (orig.isReversal || orig.status === "REVERSED") {
             return res.status(400).json({ error: "Transaction has already been reversed." });
@@ -5195,7 +5448,7 @@ var init_cashbookAndPlans = __esm({
             return res.status(403).json({ error: "Forbidden: Business access denied." });
           }
           const reversalTx = await db.transaction(async (tx) => {
-            await tx.update(transactions).set({ status: "REVERSED", updatedAt: /* @__PURE__ */ new Date() }).where(eq8(transactions.id, orig.id));
+            await tx.update(transactions).set({ status: "REVERSED", updatedAt: /* @__PURE__ */ new Date() }).where(eq9(transactions.id, orig.id));
             const [rev] = await tx.insert(transactions).values({
               businessId: orig.businessId,
               vendorId: orig.vendorId,
@@ -5246,7 +5499,7 @@ var init_cashbookAndPlans = __esm({
           if (!await assertBusinessAccess(req.authUser.id, businessId)) {
             return res.status(403).json({ error: "Forbidden" });
           }
-          const rows = await db.select().from(receivables).where(eq8(receivables.businessId, businessId)).orderBy(asc2(receivables.expectedDate));
+          const rows = await db.select().from(receivables).where(eq9(receivables.businessId, businessId)).orderBy(asc2(receivables.expectedDate));
           return res.json({ receivables: rows });
         } catch (err) {
           console.error("GET /receivables error:", err);
@@ -5291,7 +5544,7 @@ var init_cashbookAndPlans = __esm({
       requireAuth,
       async (req, res) => {
         try {
-          const [rec] = await db.select().from(receivables).where(eq8(receivables.id, req.params.id)).limit(1);
+          const [rec] = await db.select().from(receivables).where(eq9(receivables.id, req.params.id)).limit(1);
           if (!rec) return res.status(404).json({ error: "Receivable not found." });
           if (!await assertBusinessAccess(req.authUser.id, rec.businessId)) {
             return res.status(403).json({ error: "Forbidden" });
@@ -5299,7 +5552,7 @@ var init_cashbookAndPlans = __esm({
           if (rec.status === "RECEIVED") {
             return res.json({ receivable: rec });
           }
-          const [biz] = await db.select().from(businesses).where(eq8(businesses.id, rec.businessId)).limit(1);
+          const [biz] = await db.select().from(businesses).where(eq9(businesses.id, rec.businessId)).limit(1);
           const paymentMode = req.body?.paymentMode === "CASH" ? "CASH" : "UPI";
           const result = await db.transaction(async (tx) => {
             const [incomeTx] = await tx.insert(transactions).values({
@@ -5315,7 +5568,7 @@ var init_cashbookAndPlans = __esm({
               provenance: paymentMode === "UPI" ? "CONFIRMED" : "MANUAL",
               status: "POSTED"
             }).returning();
-            const [updated] = await tx.update(receivables).set({ status: "RECEIVED", receivedTransactionId: incomeTx.id, updatedAt: /* @__PURE__ */ new Date() }).where(eq8(receivables.id, rec.id)).returning();
+            const [updated] = await tx.update(receivables).set({ status: "RECEIVED", receivedTransactionId: incomeTx.id, updatedAt: /* @__PURE__ */ new Date() }).where(eq9(receivables.id, rec.id)).returning();
             await tx.insert(outboxEvents).values({
               eventType: "TRANSACTION_RECORDED",
               aggregateType: "TRANSACTION",
@@ -5342,7 +5595,7 @@ var init_cashbookAndPlans = __esm({
           if (!await assertBusinessAccess(req.authUser.id, businessId)) {
             return res.status(403).json({ error: "Forbidden" });
           }
-          const rows = await db.select().from(supplierPayables).where(eq8(supplierPayables.businessId, businessId)).orderBy(asc2(supplierPayables.dueDate));
+          const rows = await db.select().from(supplierPayables).where(eq9(supplierPayables.businessId, businessId)).orderBy(asc2(supplierPayables.dueDate));
           return res.json({ payables: rows });
         } catch (err) {
           console.error("GET /payables error:", err);
@@ -5389,13 +5642,13 @@ var init_cashbookAndPlans = __esm({
       requireAuth,
       async (req, res) => {
         try {
-          const [pay] = await db.select().from(supplierPayables).where(eq8(supplierPayables.id, req.params.id)).limit(1);
+          const [pay] = await db.select().from(supplierPayables).where(eq9(supplierPayables.id, req.params.id)).limit(1);
           if (!pay) return res.status(404).json({ error: "Payable not found." });
           if (!await assertBusinessAccess(req.authUser.id, pay.businessId)) {
             return res.status(403).json({ error: "Forbidden" });
           }
           if (pay.status === "PAID") return res.json({ payable: pay });
-          const [biz] = await db.select().from(businesses).where(eq8(businesses.id, pay.businessId)).limit(1);
+          const [biz] = await db.select().from(businesses).where(eq9(businesses.id, pay.businessId)).limit(1);
           const paymentMode = req.body?.paymentMode === "UPI" ? "UPI" : "CASH";
           const result = await db.transaction(async (tx) => {
             const [expTx] = await tx.insert(transactions).values({
@@ -5411,7 +5664,7 @@ var init_cashbookAndPlans = __esm({
               provenance: paymentMode === "UPI" ? "CONFIRMED" : "MANUAL",
               status: "POSTED"
             }).returning();
-            const [updated] = await tx.update(supplierPayables).set({ status: "PAID", paidTransactionId: expTx.id, updatedAt: /* @__PURE__ */ new Date() }).where(eq8(supplierPayables.id, pay.id)).returning();
+            const [updated] = await tx.update(supplierPayables).set({ status: "PAID", paidTransactionId: expTx.id, updatedAt: /* @__PURE__ */ new Date() }).where(eq9(supplierPayables.id, pay.id)).returning();
             await tx.insert(outboxEvents).values({
               eventType: "TRANSACTION_RECORDED",
               aggregateType: "TRANSACTION",
@@ -5443,7 +5696,7 @@ var init_cashbookAndPlans = __esm({
           if (!await assertBusinessAccess(req.authUser.id, businessId)) {
             return res.status(403).json({ error: "Forbidden" });
           }
-          const rows = await db.select().from(dailyCloses).where(eq8(dailyCloses.businessId, businessId)).orderBy(desc3(dailyCloses.closeDate)).limit(30);
+          const rows = await db.select().from(dailyCloses).where(eq9(dailyCloses.businessId, businessId)).orderBy(desc3(dailyCloses.closeDate)).limit(30);
           return res.json({ dailyCloses: rows });
         } catch (err) {
           console.error("GET /daily-close error:", err);
@@ -5464,9 +5717,9 @@ var init_cashbookAndPlans = __esm({
           if (!parsed.success) {
             return res.status(400).json({ error: "Counted physical cash cannot be negative." });
           }
-          const [biz] = await db.select().from(businesses).where(eq8(businesses.id, businessId)).limit(1);
+          const [biz] = await db.select().from(businesses).where(eq9(businesses.id, businessId)).limit(1);
           if (!biz) return res.status(404).json({ error: "Business not found." });
-          const txRows = await db.select().from(transactions).where(eq8(transactions.businessId, businessId));
+          const txRows = await db.select().from(transactions).where(eq9(transactions.businessId, businessId));
           let expectedCashPaise = biz.openingCashPaise;
           for (const tx of txRows) {
             if (tx.status !== "POSTED" || tx.paymentMode !== "CASH") continue;
@@ -5523,8 +5776,8 @@ var init_cashbookAndPlans = __esm({
           if (!await assertBusinessAccess(req.authUser.id, businessId)) {
             return res.status(403).json({ error: "Forbidden" });
           }
-          const [activePlan] = await db.select().from(cashPlans).where(and5(eq8(cashPlans.businessId, businessId), eq8(cashPlans.status, "ACTIVE"))).orderBy(desc3(cashPlans.updatedAt)).limit(1);
-          const lines = activePlan ? await db.select().from(cashPlanLines).where(eq8(cashPlanLines.planId, activePlan.id)).orderBy(asc2(cashPlanLines.lineDate)) : [];
+          const [activePlan] = await db.select().from(cashPlans).where(and5(eq9(cashPlans.businessId, businessId), eq9(cashPlans.status, "ACTIVE"))).orderBy(desc3(cashPlans.updatedAt)).limit(1);
+          const lines = activePlan ? await db.select().from(cashPlanLines).where(eq9(cashPlanLines.planId, activePlan.id)).orderBy(asc2(cashPlanLines.lineDate)) : [];
           const { summary, intelligence } = await recomputeBusinessIntelligence(businessId, {
             emitAlerts: false
           });
@@ -5571,7 +5824,7 @@ var init_cashbookAndPlans = __esm({
           return res.status(403).json({ error: "Forbidden" });
         }
         const savedPlan = await db.transaction(async (tx) => {
-          await tx.update(cashPlans).set({ status: "ARCHIVED", updatedAt: /* @__PURE__ */ new Date() }).where(and5(eq8(cashPlans.businessId, input.businessId), eq8(cashPlans.status, "ACTIVE")));
+          await tx.update(cashPlans).set({ status: "ARCHIVED", updatedAt: /* @__PURE__ */ new Date() }).where(and5(eq9(cashPlans.businessId, input.businessId), eq9(cashPlans.status, "ACTIVE")));
           const [newPlan] = await tx.insert(cashPlans).values({
             businessId: input.businessId,
             title: input.title,
@@ -5610,7 +5863,7 @@ var init_cashbookAndPlans = __esm({
         const { summary, intelligence } = await recomputeBusinessIntelligence(input.businessId, {
           emitAlerts: false
         });
-        const savedLines = await db.select().from(cashPlanLines).where(eq8(cashPlanLines.planId, savedPlan.id)).orderBy(asc2(cashPlanLines.lineDate));
+        const savedLines = await db.select().from(cashPlanLines).where(eq9(cashPlanLines.planId, savedPlan.id)).orderBy(asc2(cashPlanLines.lineDate));
         await triggerOutboxProcessing();
         return res.status(201).json({ plan: savedPlan, lines: savedLines, summary, intelligence });
       } catch (err) {
@@ -5627,9 +5880,9 @@ var init_cashbookAndPlans = __esm({
           if (!await assertBusinessAccess(req.authUser.id, businessId)) {
             return res.status(403).json({ error: "Forbidden" });
           }
-          const [biz] = await db.select().from(businesses).where(eq8(businesses.id, businessId)).limit(1);
+          const [biz] = await db.select().from(businesses).where(eq9(businesses.id, businessId)).limit(1);
           if (!biz) return res.status(404).json({ error: "Business not found." });
-          const txRows = await db.select().from(transactions).where(eq8(transactions.businessId, businessId)).orderBy(desc3(transactions.entryDate));
+          const txRows = await db.select().from(transactions).where(eq9(transactions.businessId, businessId)).orderBy(desc3(transactions.entryDate));
           const csvLines = [
             "Date,Type,Category,PaymentMode,AmountINR,Status,Provenance,Description",
             ...txRows.map((t) => {
@@ -5679,8 +5932,8 @@ var init_cashbookAndPlans = __esm({
 // src/server/routes/loansAndPayments.ts
 import express3 from "express";
 import { z as z3 } from "zod";
-import { eq as eq9, desc as desc4, asc as asc3, and as and6, inArray as inArray4 } from "drizzle-orm";
-import crypto7 from "crypto";
+import { eq as eq10, desc as desc4, asc as asc3, and as and6, inArray as inArray5 } from "drizzle-orm";
+import crypto8 from "crypto";
 var Router3, loansAndPaymentsRouter, addExistingLoanSchema, createApplicationSchema, uploadDocSchema, reportPaymentSchema, providerCallbackSchema;
 var init_loansAndPayments = __esm({
   "src/server/routes/loansAndPayments.ts"() {
@@ -5704,14 +5957,14 @@ var init_loansAndPayments = __esm({
           return res.json(cached);
         }
         let [instRows, productRows] = await Promise.all([
-          db.select().from(institutions).where(eq9(institutions.status, "ACTIVE")),
-          db.select().from(loanProducts).where(eq9(loanProducts.isActive, true))
+          db.select().from(institutions).where(eq10(institutions.status, "ACTIVE")),
+          db.select().from(loanProducts).where(eq10(loanProducts.isActive, true))
         ]);
         if (instRows.length === 0) {
           await ensureDemoDataSeeded();
           [instRows, productRows] = await Promise.all([
-            db.select().from(institutions).where(eq9(institutions.status, "ACTIVE")),
-            db.select().from(loanProducts).where(eq9(loanProducts.isActive, true))
+            db.select().from(institutions).where(eq10(institutions.status, "ACTIVE")),
+            db.select().from(loanProducts).where(eq10(loanProducts.isActive, true))
           ]);
         }
         const payload = {
@@ -5738,19 +5991,19 @@ var init_loansAndPayments = __esm({
           if (!await assertBusinessAccess(req.authUser.id, businessId)) {
             return res.status(403).json({ error: "Forbidden" });
           }
-          const loanRows = await db.select().from(loans).where(eq9(loans.businessId, businessId)).orderBy(desc4(loans.createdAt));
+          const loanRows = await db.select().from(loans).where(eq10(loans.businessId, businessId)).orderBy(desc4(loans.createdAt));
           if (loanRows.length === 0) {
             return res.json({ loans: [] });
           }
           const loanIds = loanRows.map((l) => l.id);
           const [termsRows, schedRows, paymentRows, evidenceRows] = await Promise.all([
-            db.select().from(loanTermsVersions).where(inArray4(loanTermsVersions.loanId, loanIds)).orderBy(desc4(loanTermsVersions.versionNumber)),
-            db.select().from(repaymentSchedules).where(inArray4(repaymentSchedules.loanId, loanIds)).orderBy(asc3(repaymentSchedules.installmentNumber)),
-            db.select().from(payments).where(inArray4(payments.loanId, loanIds)).orderBy(desc4(payments.createdAt)),
-            db.select().from(sourceEvidence).where(inArray4(sourceEvidence.loanId, loanIds))
+            db.select().from(loanTermsVersions).where(inArray5(loanTermsVersions.loanId, loanIds)).orderBy(desc4(loanTermsVersions.versionNumber)),
+            db.select().from(repaymentSchedules).where(inArray5(repaymentSchedules.loanId, loanIds)).orderBy(asc3(repaymentSchedules.installmentNumber)),
+            db.select().from(payments).where(inArray5(payments.loanId, loanIds)).orderBy(desc4(payments.createdAt)),
+            db.select().from(sourceEvidence).where(inArray5(sourceEvidence.loanId, loanIds))
           ]);
           const paymentIds = paymentRows.map((p) => p.id);
-          const allocationRows = paymentIds.length > 0 ? await db.select().from(paymentAllocations).where(inArray4(paymentAllocations.paymentId, paymentIds)) : [];
+          const allocationRows = paymentIds.length > 0 ? await db.select().from(paymentAllocations).where(inArray5(paymentAllocations.paymentId, paymentIds)) : [];
           const enriched = loanRows.map((loan) => ({
             ...loan,
             termsVersions: termsRows.filter((t) => t.loanId === loan.id),
@@ -5791,7 +6044,7 @@ var init_loansAndPayments = __esm({
         if (!await assertBusinessAccess(req.authUser.id, input.businessId)) {
           return res.status(403).json({ error: "Forbidden" });
         }
-        const [biz] = await db.select().from(businesses).where(eq9(businesses.id, input.businessId)).limit(1);
+        const [biz] = await db.select().from(businesses).where(eq10(businesses.id, input.businessId)).limit(1);
         if (!biz) return res.status(404).json({ error: "Business not found." });
         const { termsSnapshot, schedule } = generateAmortizationSchedulePaise({
           sanctionedPrincipalPaise: rupeesToPaise(input.sanctionedPrincipalRupees),
@@ -5802,7 +6055,7 @@ var init_loansAndPayments = __esm({
           frequency: input.frequency,
           startDate: input.disbursedDate
         });
-        const loanCode = `LN-EXT-${crypto7.randomInt(1e3, 9999)}`;
+        const loanCode = `LN-EXT-${crypto8.randomInt(1e3, 9999)}`;
         const createdLoan = await db.transaction(async (tx) => {
           const [loan] = await tx.insert(loans).values({
             loanCode,
@@ -5891,12 +6144,12 @@ var init_loansAndPayments = __esm({
           if (!await assertBusinessAccess(req.authUser.id, businessId)) {
             return res.status(403).json({ error: "Forbidden" });
           }
-          const apps = await db.select().from(loanApplications).where(eq9(loanApplications.businessId, businessId)).orderBy(desc4(loanApplications.createdAt));
+          const apps = await db.select().from(loanApplications).where(eq10(loanApplications.businessId, businessId)).orderBy(desc4(loanApplications.createdAt));
           if (apps.length === 0) return res.json({ applications: [] });
           const appIds = apps.map((a) => a.id);
           const [docs, history, instRows] = await Promise.all([
-            db.select().from(loanDocuments).where(inArray4(loanDocuments.applicationId, appIds)),
-            db.select().from(loanStateHistory).where(inArray4(loanStateHistory.applicationId, appIds)).orderBy(asc3(loanStateHistory.createdAt)),
+            db.select().from(loanDocuments).where(inArray5(loanDocuments.applicationId, appIds)),
+            db.select().from(loanStateHistory).where(inArray5(loanStateHistory.applicationId, appIds)).orderBy(asc3(loanStateHistory.createdAt)),
             db.select().from(institutions)
           ]);
           const enriched = apps.map((a) => ({
@@ -5934,10 +6187,10 @@ var init_loansAndPayments = __esm({
         if (!await assertBusinessAccess(req.authUser.id, input.businessId)) {
           return res.status(403).json({ error: "Forbidden" });
         }
-        const [biz] = await db.select().from(businesses).where(eq9(businesses.id, input.businessId)).limit(1);
+        const [biz] = await db.select().from(businesses).where(eq10(businesses.id, input.businessId)).limit(1);
         if (!biz) return res.status(404).json({ error: "Business not found." });
         const initialStatus = input.submitImmediately ? "SUBMITTED" : "DRAFT";
-        const appCode = `APP-2026-${crypto7.randomInt(100, 999)}`;
+        const appCode = `APP-2026-${crypto8.randomInt(100, 999)}`;
         const created = await db.transaction(async (tx) => {
           const [app] = await tx.insert(loanApplications).values({
             applicationCode: appCode,
@@ -5996,7 +6249,7 @@ var init_loansAndPayments = __esm({
           if (!parsed.success) {
             return res.status(400).json({ error: "Invalid document upload payload." });
           }
-          const [app] = await db.select().from(loanApplications).where(eq9(loanApplications.id, req.params.id)).limit(1);
+          const [app] = await db.select().from(loanApplications).where(eq10(loanApplications.id, req.params.id)).limit(1);
           if (!app) return res.status(404).json({ error: "Application not found." });
           if (!await assertBusinessAccess(req.authUser.id, app.businessId)) {
             return res.status(403).json({ error: "Forbidden" });
@@ -6035,9 +6288,9 @@ var init_loansAndPayments = __esm({
         if (!documentId) {
           return res.status(400).json({ error: "documentId query parameter is required." });
         }
-        const [docRow] = await db.select().from(loanDocuments).where(eq9(loanDocuments.id, documentId)).limit(1);
+        const [docRow] = await db.select().from(loanDocuments).where(eq10(loanDocuments.id, documentId)).limit(1);
         if (!docRow) return res.status(404).json({ error: "Document not found." });
-        const [app] = await db.select().from(loanApplications).where(eq9(loanApplications.id, docRow.applicationId)).limit(1);
+        const [app] = await db.select().from(loanApplications).where(eq10(loanApplications.id, docRow.applicationId)).limit(1);
         if (!app) return res.status(404).json({ error: "Parent application not found." });
         const isVendorOwner = await assertBusinessAccess(req.authUser.id, app.businessId);
         const lenderInstId = await resolveInstitutionForUser(req.authUser.id);
@@ -6096,7 +6349,7 @@ var init_loansAndPayments = __esm({
           return res.status(400).json({ error: "Valid payment amount, reference, and date are required." });
         }
         const input = parsed.data;
-        const [loan] = await db.select().from(loans).where(eq9(loans.id, input.loanId)).limit(1);
+        const [loan] = await db.select().from(loans).where(eq10(loans.id, input.loanId)).limit(1);
         if (!loan) return res.status(404).json({ error: "Loan not found." });
         if (loan.status !== "DISBURSED") {
           return res.status(400).json({
@@ -6107,7 +6360,7 @@ var init_loansAndPayments = __esm({
           return res.status(403).json({ error: "Forbidden" });
         }
         if (input.idempotencyKey) {
-          const existing = await db.select().from(payments).where(eq9(payments.idempotencyKey, input.idempotencyKey)).limit(1);
+          const existing = await db.select().from(payments).where(eq10(payments.idempotencyKey, input.idempotencyKey)).limit(1);
           if (existing.length > 0) {
             return res.status(200).json({ payment: existing[0], deduplicated: true });
           }
@@ -6129,8 +6382,8 @@ var init_loansAndPayments = __esm({
           if (input.scheduleId) {
             await tx.update(repaymentSchedules).set({ status: "VENDOR_REPORTED", updatedAt: /* @__PURE__ */ new Date() }).where(
               and6(
-                eq9(repaymentSchedules.id, input.scheduleId),
-                eq9(repaymentSchedules.loanId, loan.id)
+                eq10(repaymentSchedules.id, input.scheduleId),
+                eq10(repaymentSchedules.loanId, loan.id)
               )
             );
           }
@@ -6192,12 +6445,12 @@ var init_loansAndPayments = __esm({
             return res.status(400).json({ error: "Invalid provider callback payload." });
           }
           const input = parsed.data;
-          const existingCallback = await db.select().from(payments).where(eq9(payments.providerCallbackId, input.providerCallbackId)).limit(1);
-          const [payment] = await db.select().from(payments).where(eq9(payments.id, input.paymentId)).limit(1);
+          const existingCallback = await db.select().from(payments).where(eq10(payments.providerCallbackId, input.providerCallbackId)).limit(1);
+          const [payment] = await db.select().from(payments).where(eq10(payments.id, input.paymentId)).limit(1);
           if (!payment) return res.status(404).json({ error: "Payment not found." });
-          const [loan] = await db.select().from(loans).where(eq9(loans.id, payment.loanId)).limit(1);
+          const [loan] = await db.select().from(loans).where(eq10(loans.id, payment.loanId)).limit(1);
           if (!loan) return res.status(404).json({ error: "Loan not found." });
-          const schedules = await db.select().from(repaymentSchedules).where(eq9(repaymentSchedules.loanId, loan.id)).orderBy(asc3(repaymentSchedules.installmentNumber));
+          const schedules = await db.select().from(repaymentSchedules).where(eq10(repaymentSchedules.loanId, loan.id)).orderBy(asc3(repaymentSchedules.installmentNumber));
           const openSchedules = schedules.filter((s) => s.status !== "CONFIRMED").map((s) => ({
             id: s.id,
             installmentNumber: s.installmentNumber,
@@ -6219,7 +6472,7 @@ var init_loansAndPayments = __esm({
           if (match.outcome === "DUPLICATE_IGNORED") {
             return res.status(200).json({ outcome: "DUPLICATE_IGNORED", reason: match.reason, payment });
           }
-          const [vendor] = await db.select().from(vendors).where(eq9(vendors.id, loan.vendorId)).limit(1);
+          const [vendor] = await db.select().from(vendors).where(eq10(vendors.id, loan.vendorId)).limit(1);
           const updated = await db.transaction(async (tx) => {
             const [updatedPayment] = await tx.update(payments).set({
               status: match.outcome,
@@ -6229,10 +6482,10 @@ var init_loansAndPayments = __esm({
               reconciledByUserId: req.authUser.id,
               reconciledAt: /* @__PURE__ */ new Date(),
               updatedAt: /* @__PURE__ */ new Date()
-            }).where(eq9(payments.id, payment.id)).returning();
+            }).where(eq10(payments.id, payment.id)).returning();
             if (match.outcome === "NEEDS_REVIEW") {
               if (payment.scheduleId) {
-                await tx.update(repaymentSchedules).set({ status: "NEEDS_REVIEW", updatedAt: /* @__PURE__ */ new Date() }).where(eq9(repaymentSchedules.id, payment.scheduleId));
+                await tx.update(repaymentSchedules).set({ status: "NEEDS_REVIEW", updatedAt: /* @__PURE__ */ new Date() }).where(eq10(repaymentSchedules.id, payment.scheduleId));
               }
             } else {
               for (const alloc of match.allocations) {
@@ -6252,13 +6505,13 @@ var init_loansAndPayments = __esm({
                   paidTotalPaise: origSched.paidTotalPaise + alloc.allocatedTotalPaise,
                   status: alloc.resultingScheduleStatus,
                   updatedAt: /* @__PURE__ */ new Date()
-                }).where(eq9(repaymentSchedules.id, alloc.scheduleId));
+                }).where(eq10(repaymentSchedules.id, alloc.scheduleId));
               }
               const nextOutstanding = Math.max(
                 0,
                 loan.outstandingPrincipalPaise - match.totalAllocatedPrincipalPaise
               );
-              const refreshedSchedules = await tx.select().from(repaymentSchedules).where(eq9(repaymentSchedules.loanId, loan.id));
+              const refreshedSchedules = await tx.select().from(repaymentSchedules).where(eq10(repaymentSchedules.loanId, loan.id));
               const allConfirmed = refreshedSchedules.length > 0 && refreshedSchedules.every((s) => s.status === "CONFIRMED");
               const shouldClose = nextOutstanding === 0 && allConfirmed;
               await tx.update(loans).set({
@@ -6266,7 +6519,7 @@ var init_loansAndPayments = __esm({
                 status: shouldClose ? "CLOSED" : loan.status,
                 closedDate: shouldClose ? (/* @__PURE__ */ new Date()).toISOString().slice(0, 10) : loan.closedDate,
                 updatedAt: /* @__PURE__ */ new Date()
-              }).where(eq9(loans.id, loan.id));
+              }).where(eq10(loans.id, loan.id));
             }
             if (vendor) {
               await tx.insert(notifications).values({
@@ -6321,8 +6574,8 @@ var init_loansAndPayments = __esm({
 // src/server/routes/consentLenderAdmin.ts
 import express4 from "express";
 import { z as z4 } from "zod";
-import { eq as eq10, desc as desc5, asc as asc4, and as and7, isNull, inArray as inArray5 } from "drizzle-orm";
-import crypto8 from "crypto";
+import { eq as eq11, desc as desc5, asc as asc4, and as and7, isNull, inArray as inArray6 } from "drizzle-orm";
+import crypto9 from "crypto";
 function invalidateInstitutionLenderCache(institutionId) {
   if (institutionId) {
     serverResponseCache.invalidateTag(`inst:${institutionId}`);
@@ -6346,7 +6599,7 @@ async function loadVendorUsersByVendorId(vendorIds) {
     userId: users.id,
     fullName: users.fullName,
     mobile: users.mobile
-  }).from(vendors).innerJoin(users, eq10(vendors.userId, users.id)).where(inArray5(vendors.id, vendorIds));
+  }).from(vendors).innerJoin(users, eq11(vendors.userId, users.id)).where(inArray6(vendors.id, vendorIds));
   for (const r of rows) {
     map.set(r.vendorId, r);
   }
@@ -6390,13 +6643,13 @@ var init_consentLenderAdmin = __esm({
     consentedSummaryCache = /* @__PURE__ */ new Map();
     consentLenderAdminRouter.get("/consents", requireAuth, async (req, res) => {
       try {
-        const [vendor] = await db.select().from(vendors).where(eq10(vendors.userId, req.authUser.id)).limit(1);
+        const [vendor] = await db.select().from(vendors).where(eq11(vendors.userId, req.authUser.id)).limit(1);
         if (!vendor) return res.json({ consents: [], accessEvents: [] });
         const [consentRows, eventRows, instRows, bizRows] = await Promise.all([
-          db.select().from(consents).where(eq10(consents.vendorId, vendor.id)).orderBy(desc5(consents.createdAt)),
-          db.select().from(consentAccessEvents).where(eq10(consentAccessEvents.vendorId, vendor.id)).orderBy(desc5(consentAccessEvents.createdAt)).limit(50),
+          db.select().from(consents).where(eq11(consents.vendorId, vendor.id)).orderBy(desc5(consents.createdAt)),
+          db.select().from(consentAccessEvents).where(eq11(consentAccessEvents.vendorId, vendor.id)).orderBy(desc5(consentAccessEvents.createdAt)).limit(50),
           db.select().from(institutions),
-          db.select().from(businesses).where(eq10(businesses.vendorId, vendor.id))
+          db.select().from(businesses).where(eq11(businesses.vendorId, vendor.id))
         ]);
         return res.json({
           consents: consentRows.map((c) => ({
@@ -6440,15 +6693,15 @@ var init_consentLenderAdmin = __esm({
         if (!await assertBusinessAccess(req.authUser.id, input.businessId)) {
           return res.status(403).json({ error: "Forbidden" });
         }
-        const [biz] = await db.select().from(businesses).where(eq10(businesses.id, input.businessId)).limit(1);
+        const [biz] = await db.select().from(businesses).where(eq11(businesses.id, input.businessId)).limit(1);
         if (!biz) return res.status(404).json({ error: "Business not found." });
         const finalScopes = input.includeHouseholdWithdrawals ? Array.from(/* @__PURE__ */ new Set([...input.allowedScopes, "HOUSEHOLD_DRAWS"])) : input.allowedScopes.filter((s) => s !== "HOUSEHOLD_DRAWS");
         const expiresAt = new Date(Date.now() + input.periodDays * 24 * 60 * 60 * 1e3);
         const created = await db.transaction(async (tx) => {
           await tx.update(consents).set({ revokedAt: /* @__PURE__ */ new Date(), updatedAt: /* @__PURE__ */ new Date() }).where(
             and7(
-              eq10(consents.businessId, input.businessId),
-              eq10(consents.institutionId, input.institutionId),
+              eq11(consents.businessId, input.businessId),
+              eq11(consents.institutionId, input.institutionId),
               isNull(consents.revokedAt)
             )
           );
@@ -6487,14 +6740,14 @@ var init_consentLenderAdmin = __esm({
     });
     consentLenderAdminRouter.delete("/consents/:id", requireAuth, async (req, res) => {
       try {
-        const [consent] = await db.select().from(consents).where(eq10(consents.id, req.params.id)).limit(1);
+        const [consent] = await db.select().from(consents).where(eq11(consents.id, req.params.id)).limit(1);
         if (!consent) return res.status(404).json({ error: "Consent not found." });
         if (!await assertBusinessAccess(req.authUser.id, consent.businessId)) {
           return res.status(403).json({ error: "Forbidden" });
         }
         const revokedAt = /* @__PURE__ */ new Date();
         const [updated] = await db.transaction(async (tx) => {
-          const [row] = await tx.update(consents).set({ revokedAt, updatedAt: revokedAt }).where(eq10(consents.id, consent.id)).returning();
+          const [row] = await tx.update(consents).set({ revokedAt, updatedAt: revokedAt }).where(eq11(consents.id, consent.id)).returning();
           await tx.insert(auditLogs).values({
             actorUserId: req.authUser.id,
             actorName: req.authUser.fullName,
@@ -6539,11 +6792,11 @@ var init_consentLenderAdmin = __esm({
             return res.json(cached);
           }
           const [instRows, instLoans, instApps, instConsents, recentEvents] = await Promise.all([
-            db.select().from(institutions).where(eq10(institutions.id, instId)).limit(1),
-            db.select().from(loans).where(eq10(loans.institutionId, instId)),
-            db.select().from(loanApplications).where(eq10(loanApplications.institutionId, instId)),
-            db.select().from(consents).where(eq10(consents.institutionId, instId)).orderBy(desc5(consents.createdAt)),
-            db.select().from(consentAccessEvents).where(eq10(consentAccessEvents.institutionId, instId)).orderBy(desc5(consentAccessEvents.createdAt)).limit(8)
+            db.select().from(institutions).where(eq11(institutions.id, instId)).limit(1),
+            db.select().from(loans).where(eq11(loans.institutionId, instId)),
+            db.select().from(loanApplications).where(eq11(loanApplications.institutionId, instId)),
+            db.select().from(consents).where(eq11(consents.institutionId, instId)).orderBy(desc5(consents.createdAt)),
+            db.select().from(consentAccessEvents).where(eq11(consentAccessEvents.institutionId, instId)).orderBy(desc5(consentAccessEvents.createdAt)).limit(8)
           ]);
           const inst = instRows[0];
           const loanIds = instLoans.map((l) => l.id);
@@ -6556,10 +6809,10 @@ var init_consentLenderAdmin = __esm({
             ])
           );
           const [instPayments, instSchedules, bizRows, riskRows] = await Promise.all([
-            loanIds.length > 0 ? db.select().from(payments).where(inArray5(payments.loanId, loanIds)) : Promise.resolve([]),
-            loanIds.length > 0 ? db.select().from(repaymentSchedules).where(inArray5(repaymentSchedules.loanId, loanIds)).orderBy(asc4(repaymentSchedules.dueDate)) : Promise.resolve([]),
-            bizIds.length > 0 ? db.select().from(businesses).where(inArray5(businesses.id, bizIds)) : Promise.resolve([]),
-            bizIds.length > 0 ? db.select().from(riskAssessments).where(inArray5(riskAssessments.businessId, bizIds)).orderBy(desc5(riskAssessments.createdAt)) : Promise.resolve([])
+            loanIds.length > 0 ? db.select().from(payments).where(inArray6(payments.loanId, loanIds)) : Promise.resolve([]),
+            loanIds.length > 0 ? db.select().from(repaymentSchedules).where(inArray6(repaymentSchedules.loanId, loanIds)).orderBy(asc4(repaymentSchedules.dueDate)) : Promise.resolve([]),
+            bizIds.length > 0 ? db.select().from(businesses).where(inArray6(businesses.id, bizIds)) : Promise.resolve([]),
+            bizIds.length > 0 ? db.select().from(riskAssessments).where(inArray6(riskAssessments.businessId, bizIds)).orderBy(desc5(riskAssessments.createdAt)) : Promise.resolve([])
           ]);
           const vendorIds = Array.from(new Set(bizRows.map((b) => b.vendorId)));
           const vendorUsersMap = await loadVendorUsersByVendorId(vendorIds);
@@ -6747,9 +7000,9 @@ var init_consentLenderAdmin = __esm({
             return res.json(cached);
           }
           const [instLoans, instApps, instConsents] = await Promise.all([
-            db.select().from(loans).where(eq10(loans.institutionId, instId)),
-            db.select().from(loanApplications).where(eq10(loanApplications.institutionId, instId)),
-            db.select().from(consents).where(eq10(consents.institutionId, instId)).orderBy(desc5(consents.createdAt))
+            db.select().from(loans).where(eq11(loans.institutionId, instId)),
+            db.select().from(loanApplications).where(eq11(loanApplications.institutionId, instId)),
+            db.select().from(consents).where(eq11(consents.institutionId, instId)).orderBy(desc5(consents.createdAt))
           ]);
           const bizIdSet = /* @__PURE__ */ new Set([
             ...instLoans.map((l) => l.businessId),
@@ -6760,10 +7013,10 @@ var init_consentLenderAdmin = __esm({
           if (bizIds.length === 0) return res.json({ borrowers: [] });
           const loanIds = instLoans.map((l) => l.id);
           const [bizRows, riskRows, instPayments, instSchedules] = await Promise.all([
-            db.select().from(businesses).where(inArray5(businesses.id, bizIds)),
-            db.select().from(riskAssessments).where(inArray5(riskAssessments.businessId, bizIds)).orderBy(desc5(riskAssessments.createdAt)),
-            loanIds.length > 0 ? db.select().from(payments).where(inArray5(payments.loanId, loanIds)) : Promise.resolve([]),
-            loanIds.length > 0 ? db.select().from(repaymentSchedules).where(inArray5(repaymentSchedules.loanId, loanIds)).orderBy(asc4(repaymentSchedules.dueDate)) : Promise.resolve([])
+            db.select().from(businesses).where(inArray6(businesses.id, bizIds)),
+            db.select().from(riskAssessments).where(inArray6(riskAssessments.businessId, bizIds)).orderBy(desc5(riskAssessments.createdAt)),
+            loanIds.length > 0 ? db.select().from(payments).where(inArray6(payments.loanId, loanIds)) : Promise.resolve([]),
+            loanIds.length > 0 ? db.select().from(repaymentSchedules).where(inArray6(repaymentSchedules.loanId, loanIds)).orderBy(asc4(repaymentSchedules.dueDate)) : Promise.resolve([])
           ]);
           const vendorIds = Array.from(new Set(bizRows.map((b) => b.vendorId)));
           const vendorUsersMap = await loadVendorUsersByVendorId(vendorIds);
@@ -6833,7 +7086,7 @@ var init_consentLenderAdmin = __esm({
           const instId = await resolveInstitutionForUser(req.authUser.id);
           if (!instId) return res.status(403).json({ error: "No institution membership found." });
           const { businessId } = req.params;
-          const [biz] = await db.select().from(businesses).where(eq10(businesses.id, businessId)).limit(1);
+          const [biz] = await db.select().from(businesses).where(eq11(businesses.id, businessId)).limit(1);
           if (!biz) return res.status(404).json({ error: "Borrower business not found." });
           const requestedFields = [
             "AGGREGATED_REVENUE",
@@ -6844,8 +7097,8 @@ var init_consentLenderAdmin = __esm({
           ];
           const consentRows = await db.select().from(consents).where(
             and7(
-              eq10(consents.businessId, businessId),
-              eq10(consents.institutionId, instId),
+              eq11(consents.businessId, businessId),
+              eq11(consents.institutionId, instId),
               isNull(consents.revokedAt)
             )
           ).orderBy(desc5(consents.createdAt)).limit(1);
@@ -6889,13 +7142,13 @@ var init_consentLenderAdmin = __esm({
               expiresAt: Date.now() + 6e4
             });
           }
-          const bizLoans = await db.select().from(loans).where(and7(eq10(loans.businessId, businessId), eq10(loans.institutionId, instId)));
+          const bizLoans = await db.select().from(loans).where(and7(eq11(loans.businessId, businessId), eq11(loans.institutionId, instId)));
           const loanIds = bizLoans.map((l) => l.id);
-          const bizPayments = loanIds.length > 0 ? await db.select().from(payments).where(inArray5(payments.loanId, loanIds)).orderBy(desc5(payments.createdAt)) : [];
+          const bizPayments = loanIds.length > 0 ? await db.select().from(payments).where(inArray6(payments.loanId, loanIds)).orderBy(desc5(payments.createdAt)) : [];
           let recentTrend = null;
           if (scopes.includes("AGGREGATED_REVENUE")) {
             const allowExp2 = scopes.includes("OPERATING_EXPENSES");
-            const bizTx = await db.select().from(transactions).where(and7(eq10(transactions.businessId, businessId), eq10(transactions.status, "POSTED"))).orderBy(desc5(transactions.entryDate));
+            const bizTx = await db.select().from(transactions).where(and7(eq11(transactions.businessId, businessId), eq11(transactions.status, "POSTED"))).orderBy(desc5(transactions.entryDate));
             const buckets = /* @__PURE__ */ new Map();
             const todayMs = Date.now();
             for (let i = 6; i >= 0; i--) {
@@ -7046,7 +7299,7 @@ var init_consentLenderAdmin = __esm({
             res.setHeader("X-Cache", "HIT");
             return res.json(cached);
           }
-          const apps = await db.select().from(loanApplications).where(eq10(loanApplications.institutionId, instId)).orderBy(desc5(loanApplications.createdAt));
+          const apps = await db.select().from(loanApplications).where(eq11(loanApplications.institutionId, instId)).orderBy(desc5(loanApplications.createdAt));
           if (apps.length === 0) {
             const emptyPayload = { applications: [] };
             serverResponseCache.set(cacheKey, emptyPayload, LENDER_CACHE_TTL_MS, ["lender:all", `inst:${instId}`]);
@@ -7057,11 +7310,11 @@ var init_consentLenderAdmin = __esm({
           const appIds = apps.map((a) => a.id);
           const bizIds = Array.from(new Set(apps.map((a) => a.businessId)));
           const [docs, history, bizRows, instConsents, riskRows] = await Promise.all([
-            db.select().from(loanDocuments).where(inArray5(loanDocuments.applicationId, appIds)),
-            db.select().from(loanStateHistory).where(inArray5(loanStateHistory.applicationId, appIds)).orderBy(asc4(loanStateHistory.createdAt)),
-            db.select().from(businesses).where(inArray5(businesses.id, bizIds)),
-            db.select().from(consents).where(and7(eq10(consents.institutionId, instId), inArray5(consents.businessId, bizIds))).orderBy(desc5(consents.createdAt)),
-            db.select().from(riskAssessments).where(inArray5(riskAssessments.businessId, bizIds)).orderBy(desc5(riskAssessments.createdAt))
+            db.select().from(loanDocuments).where(inArray6(loanDocuments.applicationId, appIds)),
+            db.select().from(loanStateHistory).where(inArray6(loanStateHistory.applicationId, appIds)).orderBy(asc4(loanStateHistory.createdAt)),
+            db.select().from(businesses).where(inArray6(businesses.id, bizIds)),
+            db.select().from(consents).where(and7(eq11(consents.institutionId, instId), inArray6(consents.businessId, bizIds))).orderBy(desc5(consents.createdAt)),
+            db.select().from(riskAssessments).where(inArray6(riskAssessments.businessId, bizIds)).orderBy(desc5(riskAssessments.createdAt))
           ]);
           const vendorIds = Array.from(new Set(bizRows.map((b) => b.vendorId)));
           const vendorUsersMap = await loadVendorUsersByVendorId(vendorIds);
@@ -7127,10 +7380,10 @@ var init_consentLenderAdmin = __esm({
           if (!instId) return res.status(403).json({ error: "Forbidden" });
           const parsed = appStatusSchema.safeParse(req.body);
           if (!parsed.success) return res.status(400).json({ error: "Invalid status transition payload." });
-          const [app] = await db.select().from(loanApplications).where(and7(eq10(loanApplications.id, req.params.id), eq10(loanApplications.institutionId, instId))).limit(1);
+          const [app] = await db.select().from(loanApplications).where(and7(eq11(loanApplications.id, req.params.id), eq11(loanApplications.institutionId, instId))).limit(1);
           if (!app) return res.status(404).json({ error: "Application not found for your institution." });
-          const [inst] = await db.select().from(institutions).where(eq10(institutions.id, instId)).limit(1);
-          const [vendor] = await db.select().from(vendors).where(eq10(vendors.id, app.vendorId)).limit(1);
+          const [inst] = await db.select().from(institutions).where(eq11(institutions.id, instId)).limit(1);
+          const [vendor] = await db.select().from(vendors).where(eq11(vendors.id, app.vendorId)).limit(1);
           const input = parsed.data;
           const todayStr = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
           const result = await db.transaction(async (tx) => {
@@ -7145,7 +7398,7 @@ var init_consentLenderAdmin = __esm({
                 frequency: "MONTHLY",
                 startDate: todayStr
               });
-              const loanCode = `LN-SK-${crypto8.randomInt(1e3, 9999)}`;
+              const loanCode = `LN-SK-${crypto9.randomInt(1e3, 9999)}`;
               const [newLoan] = await tx.insert(loans).values({
                 loanCode,
                 vendorId: app.vendorId,
@@ -7210,7 +7463,7 @@ var init_consentLenderAdmin = __esm({
               denialReasonCode: input.denialReasonCode || app.denialReasonCode,
               disbursedLoanId,
               updatedAt: /* @__PURE__ */ new Date()
-            }).where(eq10(loanApplications.id, app.id)).returning();
+            }).where(eq11(loanApplications.id, app.id)).returning();
             await tx.insert(loanStateHistory).values({
               applicationId: app.id,
               loanId: disbursedLoanId,
@@ -7264,7 +7517,7 @@ var init_consentLenderAdmin = __esm({
             reviewStatus,
             reviewNote: typeof req.body?.reviewNote === "string" ? req.body.reviewNote.slice(0, 200) : null,
             updatedAt: /* @__PURE__ */ new Date()
-          }).where(eq10(loanDocuments.id, req.params.id)).returning();
+          }).where(eq11(loanDocuments.id, req.params.id)).returning();
           invalidateInstitutionLenderCache();
           return res.json({ document: updated });
         } catch (err) {
@@ -7288,7 +7541,7 @@ var init_consentLenderAdmin = __esm({
             res.setHeader("X-Cache", "HIT");
             return res.json(cached);
           }
-          const instLoans = await db.select().from(loans).where(eq10(loans.institutionId, instId));
+          const instLoans = await db.select().from(loans).where(eq11(loans.institutionId, instId));
           if (instLoans.length === 0) {
             const emptyPayload = { payments: [] };
             serverResponseCache.set(cacheKey, emptyPayload, LENDER_CACHE_TTL_MS, ["lender:all", `inst:${instId}`]);
@@ -7299,9 +7552,9 @@ var init_consentLenderAdmin = __esm({
           const loanIds = instLoans.map((l) => l.id);
           const bizIds = Array.from(new Set(instLoans.map((l) => l.businessId)));
           const [pmts, bizRows, schedRows] = await Promise.all([
-            db.select().from(payments).where(inArray5(payments.loanId, loanIds)).orderBy(desc5(payments.createdAt)),
-            db.select().from(businesses).where(inArray5(businesses.id, bizIds)),
-            db.select().from(repaymentSchedules).where(inArray5(repaymentSchedules.loanId, loanIds))
+            db.select().from(payments).where(inArray6(payments.loanId, loanIds)).orderBy(desc5(payments.createdAt)),
+            db.select().from(businesses).where(inArray6(businesses.id, bizIds)),
+            db.select().from(repaymentSchedules).where(inArray6(repaymentSchedules.loanId, loanIds))
           ]);
           const enriched = pmts.map((p) => {
             const loan = instLoans.find((l) => l.id === p.loanId);
@@ -7342,9 +7595,9 @@ var init_consentLenderAdmin = __esm({
             return res.status(400).json({ error: "Valid officer action and note are required." });
           }
           const input = parsed.data;
-          const [payment] = await db.select().from(payments).where(eq10(payments.id, req.params.paymentId)).limit(1);
+          const [payment] = await db.select().from(payments).where(eq11(payments.id, req.params.paymentId)).limit(1);
           if (!payment) return res.status(404).json({ error: "Payment not found." });
-          const [loan] = await db.select().from(loans).where(eq10(loans.id, payment.loanId)).limit(1);
+          const [loan] = await db.select().from(loans).where(eq11(loans.id, payment.loanId)).limit(1);
           if (!loan) return res.status(404).json({ error: "Loan not found." });
           const instId = await resolveInstitutionForUser(req.authUser.id);
           if (req.authUser.role !== "PLATFORM_ADMIN" && loan.institutionId !== instId) {
@@ -7358,9 +7611,9 @@ var init_consentLenderAdmin = __esm({
                 reconciledByUserId: req.authUser.id,
                 reconciledAt: /* @__PURE__ */ new Date(),
                 updatedAt: /* @__PURE__ */ new Date()
-              }).where(eq10(payments.id, payment.id)).returning();
+              }).where(eq11(payments.id, payment.id)).returning();
               if (payment.scheduleId) {
-                await tx.update(repaymentSchedules).set({ status: "SCHEDULED", updatedAt: /* @__PURE__ */ new Date() }).where(eq10(repaymentSchedules.id, payment.scheduleId));
+                await tx.update(repaymentSchedules).set({ status: "SCHEDULED", updatedAt: /* @__PURE__ */ new Date() }).where(eq11(repaymentSchedules.id, payment.scheduleId));
               }
               await tx.insert(auditLogs).values({
                 actorUserId: req.authUser.id,
@@ -7376,7 +7629,7 @@ var init_consentLenderAdmin = __esm({
             invalidateInstitutionLenderCache(loan.institutionId);
             return res.json({ payment: reversed });
           }
-          const schedules = await db.select().from(repaymentSchedules).where(eq10(repaymentSchedules.loanId, loan.id)).orderBy(asc4(repaymentSchedules.installmentNumber));
+          const schedules = await db.select().from(repaymentSchedules).where(eq11(repaymentSchedules.loanId, loan.id)).orderBy(asc4(repaymentSchedules.installmentNumber));
           const openSchedules = schedules.filter((s) => s.status !== "CONFIRMED").map((s) => ({
             id: s.id,
             installmentNumber: s.installmentNumber,
@@ -7405,7 +7658,7 @@ var init_consentLenderAdmin = __esm({
               reconciledByUserId: req.authUser.id,
               reconciledAt: /* @__PURE__ */ new Date(),
               updatedAt: /* @__PURE__ */ new Date()
-            }).where(eq10(payments.id, payment.id)).returning();
+            }).where(eq11(payments.id, payment.id)).returning();
             for (const alloc of match.allocations) {
               await tx.insert(paymentAllocations).values({
                 paymentId: payment.id,
@@ -7423,13 +7676,13 @@ var init_consentLenderAdmin = __esm({
                 paidTotalPaise: origSched.paidTotalPaise + alloc.allocatedTotalPaise,
                 status: alloc.resultingScheduleStatus,
                 updatedAt: /* @__PURE__ */ new Date()
-              }).where(eq10(repaymentSchedules.id, alloc.scheduleId));
+              }).where(eq11(repaymentSchedules.id, alloc.scheduleId));
             }
             const nextOutstanding = Math.max(
               0,
               loan.outstandingPrincipalPaise - match.totalAllocatedPrincipalPaise
             );
-            const refreshed = await tx.select().from(repaymentSchedules).where(eq10(repaymentSchedules.loanId, loan.id));
+            const refreshed = await tx.select().from(repaymentSchedules).where(eq11(repaymentSchedules.loanId, loan.id));
             const allConfirmed = refreshed.length > 0 && refreshed.every((s) => s.status === "CONFIRMED");
             const shouldClose = nextOutstanding === 0 && allConfirmed;
             await tx.update(loans).set({
@@ -7437,7 +7690,7 @@ var init_consentLenderAdmin = __esm({
               status: shouldClose ? "CLOSED" : loan.status,
               closedDate: shouldClose ? (/* @__PURE__ */ new Date()).toISOString().slice(0, 10) : loan.closedDate,
               updatedAt: /* @__PURE__ */ new Date()
-            }).where(eq10(loans.id, loan.id));
+            }).where(eq11(loans.id, loan.id));
             await tx.insert(auditLogs).values({
               actorUserId: req.authUser.id,
               actorName: req.authUser.fullName,
@@ -7480,15 +7733,15 @@ var init_consentLenderAdmin = __esm({
             res.setHeader("X-Cache", "HIT");
             return res.json(cached);
           }
-          const instLoans = await db.select().from(loans).where(eq10(loans.institutionId, instId));
+          const instLoans = await db.select().from(loans).where(eq11(loans.institutionId, instId));
           const loanIds = instLoans.map((l) => l.id);
           const bizIds = Array.from(new Set(instLoans.map((l) => l.businessId)));
           const [pmts, scheds, bizRows, instConsents, riskRows] = loanIds.length > 0 ? await Promise.all([
-            db.select().from(payments).where(inArray5(payments.loanId, loanIds)),
-            db.select().from(repaymentSchedules).where(inArray5(repaymentSchedules.loanId, loanIds)).orderBy(asc4(repaymentSchedules.dueDate)),
-            bizIds.length > 0 ? db.select().from(businesses).where(inArray5(businesses.id, bizIds)) : Promise.resolve([]),
-            db.select().from(consents).where(eq10(consents.institutionId, instId)).orderBy(desc5(consents.createdAt)),
-            bizIds.length > 0 ? db.select().from(riskAssessments).where(inArray5(riskAssessments.businessId, bizIds)).orderBy(desc5(riskAssessments.createdAt)) : Promise.resolve([])
+            db.select().from(payments).where(inArray6(payments.loanId, loanIds)),
+            db.select().from(repaymentSchedules).where(inArray6(repaymentSchedules.loanId, loanIds)).orderBy(asc4(repaymentSchedules.dueDate)),
+            bizIds.length > 0 ? db.select().from(businesses).where(inArray6(businesses.id, bizIds)) : Promise.resolve([]),
+            db.select().from(consents).where(eq11(consents.institutionId, instId)).orderBy(desc5(consents.createdAt)),
+            bizIds.length > 0 ? db.select().from(riskAssessments).where(inArray6(riskAssessments.businessId, bizIds)).orderBy(desc5(riskAssessments.createdAt)) : Promise.resolve([])
           ]) : [[], [], [], [], []];
           const vendorIds = Array.from(new Set(bizRows.map((b) => b.vendorId)));
           const vendorUsersMap = await loadVendorUsersByVendorId(vendorIds);
@@ -7650,7 +7903,7 @@ var init_consentLenderAdmin = __esm({
             db.select({ id: supportTickets.id, status: supportTickets.status, priority: supportTickets.priority }).from(supportTickets),
             db.select({ id: outboxEvents.id, state: outboxEvents.state }).from(outboxEvents),
             db.select().from(auditLogs).orderBy(desc5(auditLogs.createdAt)).limit(25),
-            db.select().from(authorizedAdmins).where(eq10(authorizedAdmins.isActive, true))
+            db.select().from(authorizedAdmins).where(eq11(authorizedAdmins.isActive, true))
           ]);
           return res.json({
             generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
@@ -7781,7 +8034,7 @@ var init_consentLenderAdmin = __esm({
           if (isActive === void 0) {
             return res.status(400).json({ error: "isActive boolean is required." });
           }
-          const [updated] = await db.update(loanProducts).set({ isActive, updatedAt: /* @__PURE__ */ new Date() }).where(eq10(loanProducts.id, req.params.productId)).returning();
+          const [updated] = await db.update(loanProducts).set({ isActive, updatedAt: /* @__PURE__ */ new Date() }).where(eq11(loanProducts.id, req.params.productId)).returning();
           serverResponseCache.invalidateTag("institutions:public");
           return res.json({ product: updated });
         } catch (err) {
@@ -7805,7 +8058,7 @@ var init_consentLenderAdmin = __esm({
           if (!parsed.success) {
             return res.status(400).json({ error: "Valid userId and designation are required." });
           }
-          const [targetUser] = await db.select().from(users).where(eq10(users.id, parsed.data.userId)).limit(1);
+          const [targetUser] = await db.select().from(users).where(eq11(users.id, parsed.data.userId)).limit(1);
           if (!targetUser) return res.status(404).json({ error: "User not found." });
           await db.insert(institutionMembers).values({
             institutionId: req.params.id,
@@ -7822,7 +8075,7 @@ var init_consentLenderAdmin = __esm({
             }
           });
           if (targetUser.role === "VENDOR") {
-            await db.update(users).set({ role: parsed.data.memberRole, updatedAt: /* @__PURE__ */ new Date() }).where(eq10(users.id, targetUser.id));
+            await db.update(users).set({ role: parsed.data.memberRole, updatedAt: /* @__PURE__ */ new Date() }).where(eq11(users.id, targetUser.id));
           }
           serverResponseCache.invalidateTag(`user:${targetUser.id}`);
           await db.insert(auditLogs).values({
@@ -7849,8 +8102,8 @@ var init_consentLenderAdmin = __esm({
         try {
           const [removed] = await db.delete(institutionMembers).where(
             and7(
-              eq10(institutionMembers.institutionId, req.params.id),
-              eq10(institutionMembers.id, req.params.memberId)
+              eq11(institutionMembers.institutionId, req.params.id),
+              eq11(institutionMembers.id, req.params.memberId)
             )
           ).returning();
           if (removed) {
@@ -7909,7 +8162,7 @@ var init_consentLenderAdmin = __esm({
       async (req, res) => {
         try {
           const status = req.body?.status === "SUSPENDED" ? "SUSPENDED" : "ACTIVE";
-          const [updated] = await db.update(institutions).set({ status, updatedAt: /* @__PURE__ */ new Date() }).where(eq10(institutions.id, req.params.id)).returning();
+          const [updated] = await db.update(institutions).set({ status, updatedAt: /* @__PURE__ */ new Date() }).where(eq11(institutions.id, req.params.id)).returning();
           await db.insert(auditLogs).values({
             actorUserId: req.authUser.id,
             actorName: req.authUser.fullName,
@@ -7968,14 +8221,14 @@ var init_consentLenderAdmin = __esm({
               error: "Safety lock: You cannot demote or suspend your own active Platform Admin session."
             });
           }
-          const [existingTarget] = await db.select().from(users).where(eq10(users.id, req.params.id)).limit(1);
+          const [existingTarget] = await db.select().from(users).where(eq11(users.id, req.params.id)).limit(1);
           if (!existingTarget) {
             return res.status(404).json({ error: "User not found." });
           }
           const patch = { updatedAt: /* @__PURE__ */ new Date() };
           if (allowedRoles.includes(role)) patch.role = role;
           if (allowedStatuses.includes(status)) patch.status = status;
-          const [updated] = await db.update(users).set(patch).where(eq10(users.id, req.params.id)).returning();
+          const [updated] = await db.update(users).set(patch).where(eq11(users.id, req.params.id)).returning();
           if (existingTarget.email) {
             const normalizedEmail = normalizeAdminEmail(existingTarget.email);
             if (role === "PLATFORM_ADMIN" && normalizedEmail.includes("@")) {
@@ -7990,7 +8243,7 @@ var init_consentLenderAdmin = __esm({
                 set: { isActive: true, updatedAt: /* @__PURE__ */ new Date() }
               });
             } else if (role && role !== "PLATFORM_ADMIN") {
-              await db.update(authorizedAdmins).set({ isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq10(authorizedAdmins.email, normalizedEmail));
+              await db.update(authorizedAdmins).set({ isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq11(authorizedAdmins.email, normalizedEmail));
             }
           }
           serverResponseCache.invalidateTag(`user:${req.params.id}`);
@@ -8084,14 +8337,14 @@ var init_consentLenderAdmin = __esm({
       requireRole("PLATFORM_ADMIN"),
       async (req, res) => {
         try {
-          const [target] = await db.select().from(authorizedAdmins).where(eq10(authorizedAdmins.id, req.params.id)).limit(1);
+          const [target] = await db.select().from(authorizedAdmins).where(eq11(authorizedAdmins.id, req.params.id)).limit(1);
           if (!target) return res.status(404).json({ error: "Allowlist entry not found." });
           if (req.authUser.email && normalizeAdminEmail(req.authUser.email) === normalizeAdminEmail(target.email)) {
             return res.status(400).json({
               error: "Safety lock: Cannot revoke your own currently signed-in admin email."
             });
           }
-          await db.update(authorizedAdmins).set({ isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq10(authorizedAdmins.id, target.id));
+          await db.update(authorizedAdmins).set({ isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq11(authorizedAdmins.id, target.id));
           await db.insert(auditLogs).values({
             actorUserId: req.authUser.id,
             actorName: req.authUser.fullName,
@@ -8136,7 +8389,7 @@ var init_consentLenderAdmin = __esm({
             resolutionNote,
             assignedAdminId: req.authUser.id,
             updatedAt: /* @__PURE__ */ new Date()
-          }).where(eq10(supportTickets.id, req.params.id)).returning();
+          }).where(eq11(supportTickets.id, req.params.id)).returning();
           await db.insert(auditLogs).values({
             actorUserId: req.authUser.id,
             actorName: req.authUser.fullName,

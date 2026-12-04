@@ -1,11 +1,16 @@
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { eq, and } from 'drizzle-orm';
-import { db } from '../../db/index.ts';
+import { db, getDatabaseDiagnostics } from '../../db/index.ts';
 import { users, businessMemberships, institutionMembers } from '../../db/schema.ts';
 import { verifyFirebaseIdToken } from '../../lib/firebase-admin.ts';
 import { serverResponseCache } from './responseCache.ts';
 import { getSigningSecret } from './runtimeSecrets.ts';
+import { appendSetCookie, parseCookieHeader, shouldUseSecureCookie } from './passwordAuth.ts';
+import { DEMO_ENTITY_IDS, ensureDemoDataSeeded } from './seedService.ts';
+import { rehydrateEphemeralAccountFromCookie } from './ephemeralBridge.ts';
+
+export { appendSetCookie, parseCookieHeader, shouldUseSecureCookie };
 
 export const SESSION_COOKIE_NAME = 'samriddhi_session';
 
@@ -27,23 +32,6 @@ export interface AuthedRequest extends Request {
   institutionId?: string;
 }
 
-export function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
-  const result: Record<string, string> = {};
-  if (!cookieHeader) return result;
-  for (const part of cookieHeader.split(';')) {
-    const idx = part.indexOf('=');
-    if (idx <= 0) continue;
-    const key = part.slice(0, idx).trim();
-    const val = part.slice(idx + 1).trim();
-    try {
-      result[key] = decodeURIComponent(val);
-    } catch {
-      result[key] = val;
-    }
-  }
-  return result;
-}
-
 export function extractRequestToken(req: Request): string | null {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
@@ -57,13 +45,6 @@ export function extractRequestToken(req: Request): string | null {
   return null;
 }
 
-const shouldUseSecureCookie = (req: Request): boolean => {
-  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
-  if (proto === 'https' || req.secure) return true;
-  if (process.env.VERCEL === '1') return true;
-  return false;
-};
-
 export function setSessionCookie(req: Request, res: Response, token: string): void {
   const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
@@ -75,7 +56,7 @@ export function setSessionCookie(req: Request, res: Response, token: string): vo
   if (shouldUseSecureCookie(req)) {
     parts.push('Secure');
   }
-  res.setHeader('Set-Cookie', parts.join('; '));
+  appendSetCookie(res, parts.join('; '));
 }
 
 export function clearSessionCookie(req: Request, res: Response): void {
@@ -89,7 +70,7 @@ export function clearSessionCookie(req: Request, res: Response): void {
   if (shouldUseSecureCookie(req)) {
     parts.push('Secure');
   }
-  res.setHeader('Set-Cookie', parts.join('; '));
+  appendSetCookie(res, parts.join('; '));
 }
 
 export async function issueSessionToken(userId: string, role: string): Promise<string> {
@@ -136,6 +117,44 @@ export async function hashOtpCode(mobile: string, code: string): Promise<string>
   return crypto.createHmac('sha256', signingKey).update(`${mobile}:${code}`).digest('hex');
 }
 
+export async function resolveUserWithEphemeralFallback(
+  req: Request,
+  lookup: { userId?: string | null; firebaseUid?: string | null }
+): Promise<typeof users.$inferSelect | null> {
+  const rows = lookup.userId
+    ? await db.select().from(users).where(eq(users.id, lookup.userId)).limit(1)
+    : lookup.firebaseUid
+      ? await db.select().from(users).where(eq(users.firebaseUid, lookup.firebaseUid)).limit(1)
+      : [];
+
+  if (rows.length > 0) {
+    return rows[0];
+  }
+
+  if (!getDatabaseDiagnostics().isEphemeralFallback) {
+    return null;
+  }
+
+  if (
+    lookup.userId === DEMO_ENTITY_IDS.VENDOR_USER ||
+    lookup.userId === DEMO_ENTITY_IDS.LENDER_USER
+  ) {
+    await ensureDemoDataSeeded();
+    const seededRows = await db
+      .select()
+      .from(users)
+      .where(eq(users.id, lookup.userId))
+      .limit(1);
+    return seededRows[0] ?? null;
+  }
+
+  if (lookup.userId) {
+    return await rehydrateEphemeralAccountFromCookie(req, { userId: lookup.userId });
+  }
+
+  return null;
+}
+
 export const requireAuth = async (req: AuthedRequest, res: Response, next: NextFunction) => {
   try {
     const token = extractRequestToken(req);
@@ -162,15 +181,10 @@ export const requireAuth = async (req: AuthedRequest, res: Response, next: NextF
     let authUser = serverResponseCache.get<AuthenticatedUser>(cacheKey);
 
     if (!authUser) {
-      const rows = userId
-        ? await db.select().from(users).where(eq(users.id, userId)).limit(1)
-        : await db.select().from(users).where(eq(users.firebaseUid, firebaseUid!)).limit(1);
-
-      if (!rows.length) {
+      const row = await resolveUserWithEphemeralFallback(req, { userId, firebaseUid });
+      if (!row) {
         return res.status(401).json({ error: 'Unauthorized: User account not registered.' });
       }
-
-      const row = rows[0];
       authUser = {
         id: row.id,
         firebaseUid: row.firebaseUid,

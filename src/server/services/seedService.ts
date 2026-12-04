@@ -38,6 +38,16 @@ import {
 import { savePrivateObject } from './privateVault.ts';
 import { recomputeBusinessIntelligence } from '../worker/outboxWorker.ts';
 
+export const DEMO_ENTITY_IDS = {
+  VENDOR_USER: '11111111-1111-4111-8111-111111111101',
+  LENDER_USER: '11111111-1111-4111-8111-111111111102',
+  ADMIN_USER: '11111111-1111-4111-8111-111111111103',
+  INSTITUTION: '22222222-2222-4222-8222-222222222201',
+  VENDOR: '33333333-3333-4333-8333-333333333301',
+  BIZ_MAIN: '44444444-4444-4444-8444-444444444401',
+  BIZ_SECOND: '44444444-4444-4444-8444-444444444402',
+} as const;
+
 export const DEMO_MOBILES = {
   VENDOR: '+91 98201 44510',
   LENDER: '+91 98201 77820',
@@ -71,33 +81,7 @@ function daysFromNow(days: number): string {
   return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
-export async function ensureDemoDataSeeded(): Promise<{ seeded: boolean }> {
-  await ensureDatabaseReady();
-  const existingDemoUser = await db
-    .select()
-    .from(users)
-    .where(eq(users.mobile, DEMO_MOBILES.VENDOR))
-    .limit(1);
-
-  if (existingDemoUser.length > 0) {
-    await ensureExpandedLenderCohortSeeded();
-    return { seeded: false };
-  }
-
-  await seedDemoDataInternal();
-  return { seeded: true };
-}
-
-export async function resetDemoData(): Promise<void> {
-  await ensureDatabaseReady();
-  // Delete only isDemo records (cascade cleans up dependent demo rows cleanly while preserving real user accounts)
-  await db.delete(users).where(eq(users.isDemo, true));
-  await db.delete(institutions).where(eq(institutions.isDemo, true));
-  await seedDemoDataInternal();
-}
-
-async function seedDemoDataInternal(): Promise<void> {
-  // 1. Ensure default expense categories exist
+export async function ensureDefaultExpenseCategoriesSeeded(): Promise<void> {
   const existingCats = await db.select().from(expenseCategories).limit(1);
   if (existingCats.length === 0) {
     await db.insert(expenseCategories).values(
@@ -109,11 +93,55 @@ async function seedDemoDataInternal(): Promise<void> {
       }))
     );
   }
+}
 
-  // 2. Demo Users (Vendor, Lender Officer, Platform Admin)
+let activeDemoSeedPromise: Promise<{ seeded: boolean }> | null = null;
+
+export async function ensureDemoDataSeeded(): Promise<{ seeded: boolean }> {
+  if (activeDemoSeedPromise) {
+    return activeDemoSeedPromise;
+  }
+  activeDemoSeedPromise = (async () => {
+    try {
+      await ensureDatabaseReady();
+      const existingDemoUser = await db
+        .select()
+        .from(users)
+        .where(eq(users.mobile, DEMO_MOBILES.VENDOR))
+        .limit(1);
+
+      if (existingDemoUser.length > 0) {
+        await ensureExpandedLenderCohortSeeded();
+        return { seeded: false };
+      }
+
+      await seedDemoDataInternal();
+      return { seeded: true };
+    } finally {
+      activeDemoSeedPromise = null;
+    }
+  })();
+  return activeDemoSeedPromise;
+}
+
+export async function resetDemoData(): Promise<void> {
+  activeDemoSeedPromise = null;
+  await ensureDatabaseReady();
+  // Delete only isDemo records (cascade cleans up dependent demo rows cleanly while preserving real user accounts)
+  await db.delete(users).where(eq(users.isDemo, true));
+  await db.delete(institutions).where(eq(institutions.isDemo, true));
+  await seedDemoDataInternal();
+}
+
+async function seedDemoDataInternal(): Promise<void> {
+  // 1. Ensure default expense categories exist
+  await ensureDefaultExpenseCategoriesSeeded();
+
+  // 2. Demo Users (Vendor, Lender Officer, Platform Admin) with deterministic IDs
   const [vendorUser] = await db
     .insert(users)
     .values({
+      id: DEMO_ENTITY_IDS.VENDOR_USER,
       mobile: DEMO_MOBILES.VENDOR,
       email: 'ananya.textiles@samriddhi.demo',
       fullName: 'Ananya Devi',
@@ -128,6 +156,7 @@ async function seedDemoDataInternal(): Promise<void> {
   const [lenderUser] = await db
     .insert(users)
     .values({
+      id: DEMO_ENTITY_IDS.LENDER_USER,
       mobile: DEMO_MOBILES.LENDER,
       email: 'vikram.rathore@sankalpmfi.demo',
       fullName: 'Vikram Rathore',
@@ -142,6 +171,7 @@ async function seedDemoDataInternal(): Promise<void> {
   const [adminUser] = await db
     .insert(users)
     .values({
+      id: DEMO_ENTITY_IDS.ADMIN_USER,
       mobile: DEMO_MOBILES.ADMIN,
       email: 'meera.admin@samriddhi.demo',
       fullName: 'Meera Iyer',
@@ -157,6 +187,7 @@ async function seedDemoDataInternal(): Promise<void> {
   const [inst] = await db
     .insert(institutions)
     .values({
+      id: DEMO_ENTITY_IDS.INSTITUTION,
       name: 'Sankalp Microfinance Collective',
       registrationCode: 'NBFC-MFI-2026-SK01',
       location: 'Jaipur, Rajasthan',
@@ -207,6 +238,7 @@ async function seedDemoDataInternal(): Promise<void> {
   const [vendor] = await db
     .insert(vendors)
     .values({
+      id: DEMO_ENTITY_IDS.VENDOR,
       userId: vendorUser.id,
       onboardingStatus: 'COMPLETED',
       householdTrackingOptIn: true,
@@ -219,6 +251,7 @@ async function seedDemoDataInternal(): Promise<void> {
     .insert(businesses)
     .values([
       {
+        id: DEMO_ENTITY_IDS.BIZ_MAIN,
         vendorId: vendor.id,
         businessName: 'Ananya Textiles & Tailoring',
         businessType: 'Tailor & Apparel',
@@ -233,6 +266,7 @@ async function seedDemoDataInternal(): Promise<void> {
         isDemo: true,
       },
       {
+        id: DEMO_ENTITY_IDS.BIZ_SECOND,
         vendorId: vendor.id,
         businessName: 'Ananya Wholesale Threads & Lace',
         businessType: 'Handloom Artisan',

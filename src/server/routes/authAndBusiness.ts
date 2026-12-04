@@ -29,6 +29,7 @@ import {
   assertBusinessAccess,
   setSessionCookie,
   clearSessionCookie,
+  resolveUserWithEphemeralFallback,
   type AuthedRequest,
 } from '../services/sessionAuth.ts';
 import {
@@ -52,11 +53,29 @@ import {
   verifyPassword,
 } from '../services/passwordAuth.ts';
 import { serverResponseCache } from '../services/responseCache.ts';
+import {
+  rehydrateEphemeralAccountFromCookie,
+  syncEphemeralAccountCookie,
+} from '../services/ephemeralBridge.ts';
 import { DEMO_MOBILES, ensureDemoDataSeeded } from '../services/seedService.ts';
 import { rupeesToPaise } from '../engine/financialEngine.ts';
 import { recomputeBusinessIntelligence } from '../worker/outboxWorker.ts';
 
 export const authAndBusinessRouter = Router();
+
+async function issueAuthenticatedSessionResponse(
+  req: Parameters<typeof setSessionCookie>[0],
+  res: Parameters<typeof setSessionCookie>[1],
+  userId: string,
+  role: string,
+  statusCode = 200
+) {
+  const token = await issueSessionToken(userId, role);
+  setSessionCookie(req, res, token);
+  await syncEphemeralAccountCookie(req, res, userId);
+  const session = await buildSessionPayload(userId);
+  return res.status(statusCode).json({ token, ...session });
+}
 
 // Helper to load complete authenticated session payload
 async function buildSessionPayload(userId: string) {
@@ -247,6 +266,11 @@ authAndBusinessRouter.post('/auth/verify-otp', async (req, res) => {
       .where(inArray(users.mobile, lookupList))
       .limit(1);
     if (!user) {
+      user =
+        (await rehydrateEphemeralAccountFromCookie(req, { mobileCandidates: lookupList })) ??
+        undefined!;
+    }
+    if (!user) {
       [user] = await db
         .insert(users)
         .values({
@@ -265,10 +289,7 @@ authAndBusinessRouter.post('/auth/verify-otp', async (req, res) => {
         .returning();
     }
 
-    const token = await issueSessionToken(user.id, user.role);
-    setSessionCookie(req, res, token);
-    const session = await buildSessionPayload(user.id);
-    return res.json({ token, ...session });
+    return await issueAuthenticatedSessionResponse(req, res, user.id, user.role, 200);
   } catch (err) {
     console.error('auth/verify-otp error:', err);
     return res.status(500).json({ error: 'Failed to verify OTP.' });
@@ -352,10 +373,7 @@ authAndBusinessRouter.post('/auth/signup', async (req, res) => {
       metadata: { username, email, role: createdUser.role },
     });
 
-    const token = await issueSessionToken(createdUser.id, createdUser.role);
-    setSessionCookie(req, res, token);
-    const session = await buildSessionPayload(createdUser.id);
-    return res.status(201).json({ token, ...session });
+    return await issueAuthenticatedSessionResponse(req, res, createdUser.id, createdUser.role, 201);
   } catch (err) {
     console.error('auth/signup error:', err);
     return res.status(500).json({ error: 'Failed to create account.' });
@@ -376,11 +394,18 @@ authAndBusinessRouter.post('/auth/login', async (req, res) => {
     }
 
     const identifier = parsed.data.identifier.trim().toLowerCase();
-    const matches = await db
+    let matches = await db
       .select()
       .from(users)
       .where(or(eq(users.email, identifier), eq(users.username, identifier)))
       .limit(2);
+
+    if (matches.length === 0) {
+      const hydrated = await rehydrateEphemeralAccountFromCookie(req, { identifier });
+      if (hydrated) {
+        matches = [hydrated];
+      }
+    }
 
     const user = matches.find((u) => Boolean(u.passwordHash)) || matches[0];
     if (!user) {
@@ -416,10 +441,7 @@ authAndBusinessRouter.post('/auth/login', async (req, res) => {
       entityId: user.id,
     });
 
-    const token = await issueSessionToken(user.id, user.role);
-    setSessionCookie(req, res, token);
-    const session = await buildSessionPayload(user.id);
-    return res.json({ token, ...session });
+    return await issueAuthenticatedSessionResponse(req, res, user.id, user.role, 200);
   } catch (err) {
     console.error('auth/login error:', err);
     return res.status(500).json({ error: 'Login failed.' });
@@ -534,10 +556,7 @@ authAndBusinessRouter.post('/auth/firebase-session', async (req, res) => {
       }
     }
 
-    const token = await issueSessionToken(user.id, user.role);
-    setSessionCookie(req, res, token);
-    const session = await buildSessionPayload(user.id);
-    return res.json({ token, ...session });
+    return await issueAuthenticatedSessionResponse(req, res, user.id, user.role, 200);
   } catch (err) {
     console.error('auth/firebase-session error:', err);
     return res.status(401).json({ error: 'Firebase authentication verification failed.' });
@@ -726,23 +745,22 @@ authAndBusinessRouter.get('/auth/session', async (req, res) => {
     if (!token) {
       return res.json({ authenticated: false, user: null });
     }
-    let userId: string | null = null;
+    let resolvedUserId: string | null = null;
     if (token.startsWith('samriddhi.')) {
       const verified = await verifySessionToken(token);
-      userId = verified?.sub || null;
+      if (verified?.sub) {
+        const userRow = await resolveUserWithEphemeralFallback(req, { userId: verified.sub });
+        resolvedUserId = userRow?.id || null;
+      }
     } else {
       const decoded = await verifyFirebaseIdToken(token);
-      const rows = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.firebaseUid, decoded.uid))
-        .limit(1);
-      userId = rows[0]?.id || null;
+      const userRow = await resolveUserWithEphemeralFallback(req, { firebaseUid: decoded.uid });
+      resolvedUserId = userRow?.id || null;
     }
-    if (!userId) {
+    if (!resolvedUserId) {
       return res.json({ authenticated: false, user: null });
     }
-    const session = await buildSessionPayload(userId);
+    const session = await buildSessionPayload(resolvedUserId);
     if (!session || session.user.status === 'SUSPENDED') {
       return res.json({ authenticated: false, user: null });
     }
@@ -830,6 +848,7 @@ authAndBusinessRouter.patch('/profile', requireAuth, async (req: AuthedRequest, 
     }
 
     serverResponseCache.invalidateTag(`user:${uid}`);
+    await syncEphemeralAccountCookie(req, res, uid);
     const session = await buildSessionPayload(uid);
     return res.json(session);
   } catch (err) {
@@ -863,6 +882,7 @@ authAndBusinessRouter.post('/vendor', requireAuth, async (req: AuthedRequest, re
         badgeCode: `VND-${crypto.randomInt(100, 999)}`,
       })
       .returning();
+    await syncEphemeralAccountCookie(req, res, uid);
     return res.status(201).json({ vendor: created });
   } catch (err) {
     console.error('POST /vendor error:', err);
@@ -926,6 +946,7 @@ authAndBusinessRouter.post('/businesses', requireAuth, async (req: AuthedRequest
     });
 
     await recomputeBusinessIntelligence(createdBiz.id, { emitAlerts: false });
+    await syncEphemeralAccountCookie(req, res, uid);
     const session = await buildSessionPayload(uid);
     return res.status(201).json({ business: createdBiz, ...session });
   } catch (err) {
@@ -1145,6 +1166,7 @@ authAndBusinessRouter.post('/cashbook/opening', requireAuth, async (req: AuthedR
     });
 
     await recomputeBusinessIntelligence(businessId, { emitAlerts: false });
+    await syncEphemeralAccountCookie(req, res, req.authUser!.id);
     return res.json({ business: updatedBiz });
   } catch (err) {
     console.error('POST /cashbook/opening error:', err);
