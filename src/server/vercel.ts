@@ -16,7 +16,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const app = await getApp();
     if (res.writableFinished) return;
 
-    await new Promise<void>((resolve) => {
+    await new Promise<void>((resolve, reject) => {
       let settled = false;
       const done = () => {
         if (settled) return;
@@ -27,7 +27,20 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       res.once('finish', done);
       res.once('close', done);
 
-      (app as unknown as (r: IncomingMessage, s: ServerResponse) => void)(req, res);
+      (app as unknown as (r: IncomingMessage, s: ServerResponse, next: (e?: unknown) => void) => void)(
+        req,
+        res,
+        (err?: unknown) => {
+          if (err) {
+            if (!settled) {
+              settled = true;
+              reject(err);
+            }
+            return;
+          }
+          done();
+        }
+      );
     });
   } catch (err: unknown) {
     console.error('Vercel serverless handler error:', err);

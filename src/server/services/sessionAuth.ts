@@ -3,7 +3,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { eq, and } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import { users, businessMemberships, institutionMembers } from '../../db/schema.ts';
-import { adminAuth } from '../../lib/firebase-admin.ts';
+import { verifyFirebaseIdToken } from '../../lib/firebase-admin.ts';
 import { serverResponseCache } from './responseCache.ts';
 import { getSigningSecret } from './runtimeSecrets.ts';
 
@@ -154,7 +154,7 @@ export const requireAuth = async (req: AuthedRequest, res: Response, next: NextF
       userId = verified.sub;
     } else {
       // Firebase ID Token verification
-      const decoded = await adminAuth.verifyIdToken(token);
+      const decoded = await verifyFirebaseIdToken(token);
       firebaseUid = decoded.uid;
     }
 
