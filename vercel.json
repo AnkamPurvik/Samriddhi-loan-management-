@@ -6,7 +6,7 @@
   "functions": {
     "api/index.mjs": {
       "maxDuration": 30,
-      "includeFiles": "node_modules/@electric-sql/pglite/dist/**"
+      "includeFiles": "{api/_server.mjs,node_modules/@electric-sql/pglite/dist/**}"
     }
   },
   "rewrites": [

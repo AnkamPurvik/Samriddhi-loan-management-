@@ -19,7 +19,7 @@ import {
   authorizedAdmins,
   supportTickets,
 } from '../../db/schema.ts';
-import { adminAuth } from '../../lib/firebase-admin.ts';
+import { verifyFirebaseIdToken } from '../../lib/firebase-admin.ts';
 import {
   requireAuth,
   issueSessionToken,
@@ -439,7 +439,7 @@ authAndBusinessRouter.post('/auth/firebase-session', async (req, res) => {
       return res.status(400).json({ error: 'Valid Firebase ID token is required.' });
     }
 
-    const decoded = await adminAuth.verifyIdToken(parsed.data.idToken);
+    const decoded = await verifyFirebaseIdToken(parsed.data.idToken);
     const uid = decoded.uid;
     const rawEmail = decoded.email || '';
     const email = rawEmail ? normalizeAdminEmail(rawEmail) : `${uid}@samriddhi.local`;
@@ -731,7 +731,7 @@ authAndBusinessRouter.get('/auth/session', async (req, res) => {
       const verified = await verifySessionToken(token);
       userId = verified?.sub || null;
     } else {
-      const decoded = await adminAuth.verifyIdToken(token);
+      const decoded = await verifyFirebaseIdToken(token);
       const rows = await db
         .select({ id: users.id })
         .from(users)
