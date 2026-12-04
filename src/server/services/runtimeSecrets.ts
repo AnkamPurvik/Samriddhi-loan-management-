@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { db, ensureDatabaseReady } from '../../db/index.ts';
+import { db, ensureDatabaseReady, getDatabaseDiagnostics } from '../../db/index.ts';
 import { systemSettings } from '../../db/schema.ts';
+import firebaseConfig from '../../../firebase-applet-config.json' with { type: 'json' };
 
 const cachedSecrets: Record<string, string> = {};
 
@@ -11,6 +12,8 @@ const deriveFallbackSeed = (kind: 'session' | 'vault'): string => {
     process.env.POSTGRES_URL ||
     process.env.SQL_PASSWORD ||
     process.env.FIREBASE_PROJECT_ID ||
+    firebaseConfig.projectId ||
+    process.env.VERCEL_PROJECT_ID ||
     'samriddhi-default-ephemeral-seed-v1';
   return crypto.createHash('sha256').update(`${kind}:${material}`).digest('hex');
 };
@@ -25,6 +28,15 @@ export async function getSigningSecret(kind: 'session' | 'vault'): Promise<strin
   const settingKey = `${kind}_signing_secret`;
   if (cachedSecrets[settingKey]) {
     return cachedSecrets[settingKey];
+  }
+
+  // On ephemeral Vercel containers (no shared Postgres DATABASE_URL), deriving a
+  // consistent project secret prevents sibling containers from rejecting each other's
+  // session cookies / OTP challenge tokens with 401.
+  if (getDatabaseDiagnostics().isEphemeralFallback) {
+    const ephemeralSecret = deriveFallbackSeed(kind);
+    cachedSecrets[settingKey] = ephemeralSecret;
+    return ephemeralSecret;
   }
 
   try {

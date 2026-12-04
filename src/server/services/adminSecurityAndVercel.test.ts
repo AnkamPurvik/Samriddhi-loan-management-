@@ -405,6 +405,80 @@ test('End-to-end API security, clean-slate onboarding, vault storage, and admin 
     const bodyStart = rawHttp.indexOf('\r\n\r\n');
     const vHealth = JSON.parse(rawHttp.slice(bodyStart + 4)) as { status: string };
     assert.equal(vHealth.status, 'ok');
+
+    // 8. Demo entity IDs are deterministic across serverless containers & ephemeral rehydration rejects tampering
+    const demoReq = await injectExpress(app, {
+      method: 'POST',
+      url: '/api/v1/auth/demo-session',
+      body: { role: 'VENDOR' },
+    });
+    assert.equal(demoReq.status, 200);
+    assert.equal(demoReq.json.user.id, '11111111-1111-4111-8111-111111111101');
+    assert.equal(demoReq.json.businesses[0].id, '44444444-4444-4444-8444-444444444401');
+
+    // Verify cookie-level ephemeral rehydration on a fresh container when DB user was wiped
+    const origVercelFlag = process.env.VERCEL;
+    const g = globalThis as { _samriddhiDbMode?: string };
+    const origDbMode = g._samriddhiDbMode;
+    process.env.VERCEL = '1';
+    g._samriddhiDbMode = 'pglite_vercel_ephemeral';
+    try {
+      const ephemRes = await injectExpress(app, {
+        method: 'POST',
+        url: '/api/v1/auth/signup',
+        body: {
+          fullName: 'Ephemeral Vendor',
+          username: 'ephem_vendor_1',
+          email: 'ephem_vendor_1@example.com',
+          password: 'Password123!',
+        },
+      });
+      assert.equal(ephemRes.status, 201);
+      const setCookies = Array.isArray(ephemRes.headers['set-cookie'])
+        ? ephemRes.headers['set-cookie']
+        : [String(ephemRes.headers['set-cookie'] || '')];
+      const ephemCookiePair = setCookies
+        .map((c) => c.split(';')[0])
+        .find((c) => c.startsWith('samriddhi_ephemeral_acct='));
+      assert.ok(ephemCookiePair, 'Expected samriddhi_ephemeral_acct cookie in VERCEL mode');
+
+      const sessionCookiePair = setCookies
+        .map((c) => c.split(';')[0])
+        .find((c) => c.startsWith('samriddhi_session='));
+      assert.ok(sessionCookiePair, 'Expected samriddhi_session cookie in VERCEL mode');
+
+      // Simulate missing user row on a sibling Vercel container -> delete row then call login & auth/me via cookie
+      const { db } = await import('../../db/index.ts');
+      const { users } = await import('../../db/schema.ts');
+      const { eq } = await import('drizzle-orm');
+      await db.delete(users).where(eq(users.id, ephemRes.json.user.id));
+
+      const siblingLogin = await injectExpress(app, {
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        headers: { cookie: ephemCookiePair! },
+        body: { identifier: 'ephem_vendor_1', password: 'Password123!' },
+      });
+      assert.equal(siblingLogin.status, 200);
+      assert.equal(siblingLogin.json.user.username, 'ephem_vendor_1');
+
+      // Tampered cookie must still reject login with 401
+      await db.delete(users).where(eq(users.id, ephemRes.json.user.id));
+      const tamperedLogin = await injectExpress(app, {
+        method: 'POST',
+        url: '/api/v1/auth/login',
+        headers: { cookie: `${ephemCookiePair!.slice(0, -4)}zzzz` },
+        body: { identifier: 'ephem_vendor_1', password: 'Password123!' },
+      });
+      assert.equal(tamperedLogin.status, 401);
+    } finally {
+      if (origVercelFlag === undefined) {
+        delete process.env.VERCEL;
+      } else {
+        process.env.VERCEL = origVercelFlag;
+      }
+      g._samriddhiDbMode = origDbMode;
+    }
   } finally {
     fs.rmSync(tempPgDir, { recursive: true, force: true });
   }

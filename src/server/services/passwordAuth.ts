@@ -1,10 +1,43 @@
 import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import { getSigningSecret } from './runtimeSecrets.ts';
-import { parseCookieHeader } from './sessionAuth.ts';
 
 export const OTP_COOKIE_NAME = 'samriddhi_otp';
 export const USERNAME_REGEX = /^[a-z0-9_.-]{3,32}$/;
+
+export function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+
+export function shouldUseSecureCookie(req: Request): boolean {
+  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  if (proto === 'https' || req.secure) return true;
+  if (process.env.VERCEL === '1') return true;
+  return false;
+}
+
+export function appendSetCookie(res: Response, cookieStr: string): void {
+  const existing = res.getHeader('Set-Cookie');
+  if (!existing) {
+    res.setHeader('Set-Cookie', cookieStr);
+    return;
+  }
+  const list = Array.isArray(existing) ? existing.map(String) : [String(existing)];
+  res.setHeader('Set-Cookie', [...list, cookieStr]);
+}
 
 export function normalizeUsername(raw: string): string {
   return raw.trim().toLowerCase();
@@ -128,17 +161,15 @@ export async function verifyOtpChallengeToken(
 }
 
 export function setOtpChallengeCookie(req: Request, res: Response, token: string): void {
-  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
-  const isSecure = proto === 'https' || req.secure || process.env.VERCEL === '1';
   const cookieStr = [
     `${OTP_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
     'HttpOnly',
     'SameSite=Lax',
     'Max-Age=600',
-    ...(isSecure ? ['Secure'] : []),
+    ...(shouldUseSecureCookie(req) ? ['Secure'] : []),
   ].join('; ');
-  res.setHeader('Set-Cookie', cookieStr);
+  appendSetCookie(res, cookieStr);
 }
 
 export function extractOtpChallengeToken(req: Request, bodyToken?: string): string | null {
