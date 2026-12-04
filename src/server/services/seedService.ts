@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { db, ensureDatabaseReady } from '../../db/index.ts';
 import {
@@ -47,6 +48,23 @@ export const DEMO_ENTITY_IDS = {
   BIZ_MAIN: '44444444-4444-4444-8444-444444444401',
   BIZ_SECOND: '44444444-4444-4444-8444-444444444402',
 } as const;
+
+export const DEMO_UUID_PREFIX = 'dddddddd-dddd-4ddd-8ddd-';
+
+/**
+ * Generates deterministic UUID v4 strings for seeded demo records so every
+ * serverless instance produces identical entity IDs across reloads.
+ */
+export function demoUuid(key: string): string {
+  const hex = crypto.createHash('sha256').update(`samriddhi-demo:${key}`).digest('hex').slice(0, 12);
+  return `${DEMO_UUID_PREFIX}${hex}`;
+}
+
+export function isSeededDemoUuid(id: string | null | undefined): boolean {
+  if (!id) return false;
+  if (id.startsWith(DEMO_UUID_PREFIX)) return true;
+  return (Object.values(DEMO_ENTITY_IDS) as string[]).includes(id);
+}
 
 export const DEMO_MOBILES = {
   VENDOR: '+91 98201 44510',
@@ -208,6 +226,7 @@ async function seedDemoDataInternal(): Promise<void> {
     .insert(loanProducts)
     .values([
       {
+        id: demoUuid('prod-micro'),
         institutionId: inst.id,
         name: 'Pragati Working Capital Microloan',
         loanStructure: 'MICROLOAN',
@@ -220,6 +239,7 @@ async function seedDemoDataInternal(): Promise<void> {
         isActive: true,
       },
       {
+        id: demoUuid('prod-equip'),
         institutionId: inst.id,
         name: 'Kaushal Equipment & Loom Term Loan',
         loanStructure: 'TERM_LOAN',
@@ -293,12 +313,14 @@ async function seedDemoDataInternal(): Promise<void> {
     .insert(dataSources)
     .values([
       {
+        id: demoUuid('ds-manual'),
         businessId: bizMain.id,
         sourceType: 'MANUAL_ENTRY',
         label: 'Vendor Cashbook Entry',
         verifiedStatus: 'SELF_DECLARED',
       },
       {
+        id: demoUuid('ds-close'),
         businessId: bizMain.id,
         sourceType: 'DAILY_CLOSE',
         label: 'End-of-Day Physical Cash Count',
@@ -327,7 +349,8 @@ async function seedDemoDataInternal(): Promise<void> {
   ];
 
   await db.insert(transactions).values(
-    seededTxs.map((t) => ({
+    seededTxs.map((t, idx) => ({
+      id: demoUuid(`tx-main-${idx}`),
       businessId: bizMain.id,
       vendorId: vendor.id,
       dataSourceId: t.prov === 'DAILY_CLOSE' ? dsClose.id : dsManual.id,
@@ -347,6 +370,7 @@ async function seedDemoDataInternal(): Promise<void> {
   // Add 3 entries for the second business so multi-business switch shows distinct numbers
   await db.insert(transactions).values([
     {
+      id: demoUuid('tx-wholesale-0'),
       businessId: bizWholesale.id,
       vendorId: vendor.id,
       entryDate: daysAgo(3),
@@ -361,6 +385,7 @@ async function seedDemoDataInternal(): Promise<void> {
       isDemo: true,
     },
     {
+      id: demoUuid('tx-wholesale-1'),
       businessId: bizWholesale.id,
       vendorId: vendor.id,
       entryDate: daysAgo(1),
@@ -379,6 +404,7 @@ async function seedDemoDataInternal(): Promise<void> {
   // 6. Credit Receivables, Supplier Payables & Daily Close
   await db.insert(receivables).values([
     {
+      id: demoUuid('rec-0'),
       businessId: bizMain.id,
       customerName: 'Meenakshi Boutique',
       invoiceRef: 'INV-2026-104',
@@ -387,6 +413,7 @@ async function seedDemoDataInternal(): Promise<void> {
       status: 'PENDING',
     },
     {
+      id: demoUuid('rec-1'),
       businessId: bizMain.id,
       customerName: 'Jaipur Craft Collective',
       invoiceRef: 'INV-2026-098',
@@ -398,6 +425,7 @@ async function seedDemoDataInternal(): Promise<void> {
 
   await db.insert(supplierPayables).values([
     {
+      id: demoUuid('pay-0'),
       businessId: bizMain.id,
       supplierName: 'Shree Ganesh Textile Mills',
       categoryName: 'Stock/Raw Materials',
@@ -407,6 +435,7 @@ async function seedDemoDataInternal(): Promise<void> {
       status: 'OPEN',
     },
     {
+      id: demoUuid('pay-1'),
       businessId: bizMain.id,
       supplierName: 'Assistant Tailor Weekly Wages',
       categoryName: 'Recurring Wages',
@@ -418,6 +447,7 @@ async function seedDemoDataInternal(): Promise<void> {
   ]);
 
   await db.insert(dailyCloses).values({
+    id: demoUuid('close-0'),
     businessId: bizMain.id,
     closeDate: daysAgo(1),
     expectedCashPaise: rupeesToPaise(8150),
@@ -430,6 +460,7 @@ async function seedDemoDataInternal(): Promise<void> {
   const [plan] = await db
     .insert(cashPlans)
     .values({
+      id: demoUuid('plan-0'),
       businessId: bizMain.id,
       title: '30-Day Festive Season Cash Plan',
       startDate: daysAgo(0),
@@ -506,6 +537,7 @@ async function seedDemoDataInternal(): Promise<void> {
   const [loan1] = await db
     .insert(loans)
     .values({
+      id: demoUuid('loan-1'),
       loanCode: 'LN-SK-2026-01',
       vendorId: vendor.id,
       businessId: bizMain.id,
@@ -533,6 +565,7 @@ async function seedDemoDataInternal(): Promise<void> {
   const [termsV1] = await db
     .insert(loanTermsVersions)
     .values({
+      id: demoUuid('loan-1-terms-v1'),
       loanId: loan1.id,
       versionNumber: 1,
       termsSnapshot,
@@ -549,6 +582,7 @@ async function seedDemoDataInternal(): Promise<void> {
 
   // Log Loan Disbursal strictly as LOAN_DISBURSAL (never INCOME!)
   await db.insert(transactions).values({
+    id: demoUuid('tx-disbursal-1'),
     businessId: bizMain.id,
     vendorId: vendor.id,
     entryDate: daysAgo(65),
@@ -577,6 +611,7 @@ async function seedDemoDataInternal(): Promise<void> {
                 ? daysFromNow(6)
                 : daysFromNow(6 + (idx - 2) * 30);
         return {
+          id: demoUuid(`loan-1-sched-${s.installmentNumber}`),
           loanId: loan1.id,
           termsVersionId: termsV1.id,
           installmentNumber: s.installmentNumber,
@@ -607,6 +642,7 @@ async function seedDemoDataInternal(): Promise<void> {
   const [p1] = await db
     .insert(payments)
     .values({
+      id: demoUuid('loan-1-pmt-1'),
       loanId: loan1.id,
       scheduleId: insertedSchedules[0].id,
       vendorId: vendor.id,
@@ -634,6 +670,7 @@ async function seedDemoDataInternal(): Promise<void> {
 
   // Payment 2: NEEDS_REVIEW (ready for Lender Reconciliation Queue officer action!)
   await db.insert(payments).values({
+    id: demoUuid('loan-1-pmt-2'),
     loanId: loan1.id,
     scheduleId: insertedSchedules[1].id,
     vendorId: vendor.id,
@@ -649,6 +686,7 @@ async function seedDemoDataInternal(): Promise<void> {
 
   // Payment 3: VENDOR_REPORTED (ready for Payment Callback Simulator!)
   await db.insert(payments).values({
+    id: demoUuid('loan-1-pmt-3'),
     loanId: loan1.id,
     scheduleId: insertedSchedules[2].id,
     vendorId: vendor.id,
@@ -664,6 +702,7 @@ async function seedDemoDataInternal(): Promise<void> {
   const [app1] = await db
     .insert(loanApplications)
     .values({
+      id: demoUuid('app-1'),
       applicationCode: 'APP-2026-409',
       vendorId: vendor.id,
       businessId: bizMain.id,
