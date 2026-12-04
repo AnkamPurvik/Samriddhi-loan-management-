@@ -573,7 +573,7 @@ export const LenderWorkspace: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-surface text-on-surface flex">
+    <div className="min-h-screen bg-surface text-on-surface flex overflow-x-hidden">
       <OfflineIndicator />
 
       {/* Persistent Midnight Sapphire Desktop Left Rail */}

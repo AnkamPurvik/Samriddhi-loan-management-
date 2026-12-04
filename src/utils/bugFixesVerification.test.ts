@@ -317,6 +317,70 @@ test('BUG-01: POST /api/v1/transactions records all 3 Fast Daily Sheet legs with
       postConcurrentList.json.transactions as Array<{ idempotencyKey?: string | null }>
     ).filter((tx) => tx.idempotencyKey === concurrentKey);
     assert.equal(concurrentRows.length, 1);
+
+    // Atomic single-request Fast Daily Sheet batch post (/transactions/batch)
+    const atomicBatchRes = await injectExpress(app, {
+      method: 'POST',
+      url: '/api/v1/transactions/batch',
+      headers: { Authorization: `Bearer ${token}` },
+      body: {
+        businessId,
+        entries: [
+          {
+            entryDate: today,
+            type: 'INCOME',
+            paymentMode: 'UPI',
+            categoryName: 'Retail Counter Sales',
+            description: 'Atomic Batch — UPI',
+            amountRupees: 5000,
+            idempotencyKey: `atomic-${businessId.slice(0, 6)}-${stamp}-upi`,
+          },
+          {
+            entryDate: today,
+            type: 'INCOME',
+            paymentMode: 'CASH',
+            categoryName: 'Retail Counter Sales',
+            description: 'Atomic Batch — Cash',
+            amountRupees: 670,
+            idempotencyKey: `atomic-${businessId.slice(0, 6)}-${stamp}-cash`,
+          },
+          {
+            entryDate: today,
+            type: 'BUSINESS_EXPENSE',
+            paymentMode: 'CASH',
+            categoryName: 'Stock / Raw Materials',
+            description: 'Atomic Batch — Stock',
+            amountRupees: 2000,
+            idempotencyKey: `atomic-${businessId.slice(0, 6)}-${stamp}-stock`,
+          },
+        ],
+      },
+    });
+    assert.equal(atomicBatchRes.status, 201);
+    assert.equal(atomicBatchRes.json.count, 3);
+    assert.equal(atomicBatchRes.json.transactions.length, 3);
+
+    const atomicBatchDup = await injectExpress(app, {
+      method: 'POST',
+      url: '/api/v1/transactions/batch',
+      headers: { Authorization: `Bearer ${token}` },
+      body: {
+        businessId,
+        entries: [
+          {
+            entryDate: today,
+            type: 'INCOME',
+            paymentMode: 'UPI',
+            categoryName: 'Retail Counter Sales',
+            description: 'Atomic Batch — UPI',
+            amountRupees: 5000,
+            idempotencyKey: `atomic-${businessId.slice(0, 6)}-${stamp}-upi`,
+          },
+        ],
+      },
+    });
+    assert.equal(atomicBatchDup.status, 200);
+    assert.equal(atomicBatchDup.json.deduplicated, true);
   } finally {
     // Allow any setImmediate background outbox tick from POST /transactions to settle before removing PGlite dir
     const { processOutboxBatchOnce } = await import('../server/worker/outboxWorker.ts');

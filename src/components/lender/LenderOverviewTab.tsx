@@ -51,7 +51,7 @@ export const LenderOverviewTab: React.FC<LenderOverviewTabProps> = ({
             {overview.institution.name}
           </h1>
         </div>
-        <div className="flex items-center gap-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-2.5 text-xs">
           <button
             type="button"
             onClick={() => onNavigateTab('/lender/borrowers')}
