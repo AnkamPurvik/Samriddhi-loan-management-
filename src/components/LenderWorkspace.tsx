@@ -662,13 +662,13 @@ export const LenderWorkspace: React.FC = () => {
       <div className="flex-1 lg:pl-64 min-w-0 flex flex-col">
         {/* Frosted Porcelain Top Bar */}
         <header className="sticky top-0 z-30 bg-surface/90 backdrop-blur-xl border-b border-outline-border">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 min-h-16 py-2 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <div className="lg:hidden w-8 h-8 rounded-lg bg-midnight-surface text-on-primary flex items-center justify-center shrink-0">
                 <Landmark className="w-4 h-4" />
               </div>
               <div className="min-w-0">
-                <p className="font-display text-sm sm:text-base font-extrabold text-on-surface truncate">
+                <p className="font-display text-xs sm:text-base font-extrabold text-on-surface leading-snug break-words sm:truncate">
                   {instName}
                 </p>
                 <p className="text-[11px] text-outline truncate hidden sm:block">
@@ -703,7 +703,7 @@ export const LenderWorkspace: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void logout()}
-                className="lg:hidden min-h-[36px] px-3 py-1.5 text-xs font-semibold text-on-surface-variant hover:text-error-crimson bg-surface-container-lowest border border-outline-border rounded-full inline-flex items-center gap-1.5"
+                className="lg:hidden min-h-[44px] px-3 py-1.5 text-xs font-semibold text-on-surface-variant hover:text-error-crimson bg-surface-container-lowest border border-outline-border rounded-full inline-flex items-center gap-1.5"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>Sign Out</span>
@@ -711,14 +711,14 @@ export const LenderWorkspace: React.FC = () => {
             </div>
           </div>
 
-          {/* Mobile Horizontal Tab Strip */}
-          <div className="lg:hidden flex overflow-x-auto border-t border-outline-border px-3 py-2 gap-1.5 bg-surface-container-lowest">
+          {/* Mobile Tab Strip */}
+          <div className="lg:hidden flex flex-wrap items-center border-t border-outline-border px-3 py-2 gap-1.5 bg-surface-container-lowest">
             {NAV_ITEMS.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => navigate(item.path)}
-                className={`px-3.5 py-1.5 text-xs font-semibold rounded-full whitespace-nowrap transition-colors ${
+                className={`min-h-[44px] inline-flex items-center px-3.5 py-1.5 text-xs font-semibold rounded-full whitespace-nowrap transition-colors ${
                   activeTab === item.id
                     ? 'bg-primary-container text-on-primary'
                     : 'bg-surface text-on-surface-variant'

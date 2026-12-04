@@ -440,6 +440,10 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
       setErrorMsg('Opening cash and bank balances must be ₹0 or greater.');
       return;
     }
+    if (!openingDate) {
+      setErrorMsg('Please select a ledger start date.');
+      return;
+    }
     const targetBizId = createdBusinessId || businesses[0]?.id;
     if (!targetBizId) {
       setErrorMsg('Business record missing. Please go back and create your business.');
@@ -645,9 +649,14 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
             )}
 
             <form
+              noValidate
               onSubmit={async (e) => {
                 e.preventDefault();
                 setErrorMsg(null);
+                if (!adminEmail.trim() || !adminAccessKey) {
+                  setErrorMsg('Enter your administrator email and server access key.');
+                  return;
+                }
                 setBusy(true);
                 try {
                   await loginWithAdminKey(adminEmail.trim(), adminAccessKey);
@@ -666,6 +675,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                 <input
                   type="email"
                   required
+                  aria-invalid={Boolean(errorMsg && !adminEmail.trim())}
                   value={adminEmail}
                   onChange={(e) => setAdminEmail(e.target.value)}
                   placeholder="admin@organization.com"
@@ -680,6 +690,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                 <input
                   type="password"
                   required
+                  aria-invalid={Boolean(errorMsg && !adminAccessKey)}
                   value={adminAccessKey}
                   onChange={(e) => setAdminAccessKey(e.target.value)}
                   placeholder="Enter configured ADMIN_ACCESS_KEY"
@@ -836,7 +847,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                     </div>
 
                     {credMode === 'login' ? (
-                      <form onSubmit={handleCredentialLoginSubmit} className="space-y-3.5">
+                      <form noValidate onSubmit={handleCredentialLoginSubmit} className="space-y-3.5">
                         <div>
                           <label
                             htmlFor="login-identifier"
@@ -852,6 +863,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                               type="text"
                               autoComplete="username"
                               required
+                              aria-invalid={Boolean(errorMsg && !loginIdentifier.trim())}
                               value={loginIdentifier}
                               onChange={(e) => setLoginIdentifier(e.target.value)}
                               placeholder="you@store.com or username"
@@ -875,6 +887,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                               type={showPassword ? 'text' : 'password'}
                               autoComplete="current-password"
                               required
+                              aria-invalid={Boolean(errorMsg && !loginPassword)}
                               value={loginPassword}
                               onChange={(e) => setLoginPassword(e.target.value)}
                               placeholder="Enter your password"
@@ -901,7 +914,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                         </button>
                       </form>
                     ) : (
-                      <form onSubmit={handleCredentialSignupSubmit} className="space-y-3">
+                      <form noValidate onSubmit={handleCredentialSignupSubmit} className="space-y-3">
                         {/* Role Selector for New Account */}
                         <div className="grid grid-cols-2 gap-1.5 p-1 bg-surface-container-low rounded-full">
                           {(
@@ -944,6 +957,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                               type="text"
                               autoComplete="name"
                               required
+                              aria-invalid={Boolean(errorMsg && signupFullName.trim().length < 2)}
                               value={signupFullName}
                               onChange={(e) => setSignupFullName(e.target.value)}
                               placeholder="Your full name"
@@ -963,6 +977,10 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                               type="text"
                               autoComplete="username"
                               required
+                              aria-invalid={Boolean(
+                                errorMsg &&
+                                  !/^[a-z0-9_.-]{3,32}$/.test(signupUsername.trim().toLowerCase())
+                              )}
                               value={signupUsername}
                               onChange={(e) => setSignupUsername(e.target.value)}
                               placeholder="e.g., ananya.store"
@@ -985,6 +1003,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                               type="email"
                               autoComplete="email"
                               required
+                              aria-invalid={Boolean(errorMsg && !signupEmail.trim().includes('@'))}
                               value={signupEmail}
                               onChange={(e) => setSignupEmail(e.target.value)}
                               placeholder="you@domain.com"
@@ -1026,6 +1045,12 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                                 type={showPassword ? 'text' : 'password'}
                                 autoComplete="new-password"
                                 required
+                                aria-invalid={Boolean(
+                                  errorMsg &&
+                                    (signupPassword.length < 8 ||
+                                      !/[A-Za-z]/.test(signupPassword) ||
+                                      !/\d/.test(signupPassword))
+                                )}
                                 value={signupPassword}
                                 onChange={(e) => setSignupPassword(e.target.value)}
                                 placeholder="Create password"
@@ -1054,6 +1079,11 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                               type={showPassword ? 'text' : 'password'}
                               autoComplete="new-password"
                               required
+                              aria-invalid={Boolean(
+                                errorMsg &&
+                                  (!signupConfirmPassword ||
+                                    signupPassword !== signupConfirmPassword)
+                              )}
                               value={signupConfirmPassword}
                               onChange={(e) => setSignupConfirmPassword(e.target.value)}
                               placeholder="Re-enter password"
@@ -1077,7 +1107,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
 
                 {/* TAB 2: MOBILE + OTP DIRECT SIGN-IN OR ONBOARDING WIZARD */}
                 {authMethod === 'otp' && (
-                  <form onSubmit={handleVerifyOtp} className="mt-5 space-y-4">
+                  <form noValidate onSubmit={handleVerifyOtp} className="mt-5 space-y-4">
                     <div>
                       <label
                         htmlFor="auth-otp-mobile"
@@ -1095,6 +1125,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                           type="tel"
                           autoComplete="tel"
                           required
+                          aria-invalid={Boolean(errorMsg && mobile.replace(/\D/g, '').length < 10)}
                           value={mobile}
                           onChange={(e) => {
                             setMobile(e.target.value);
@@ -1129,6 +1160,9 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                               inputMode="numeric"
                               maxLength={6}
                               aria-label={`Auth OTP digit ${idx + 1}`}
+                              aria-invalid={Boolean(
+                                errorMsg && otpRequested && otpValue.trim().length < 6 && !digit
+                              )}
                               value={digit}
                               onChange={(e) => handleOtpDigitChange(idx, e.target.value)}
                               onKeyDown={(e) => handleOtpKeyDown(idx, e)}
@@ -1398,7 +1432,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
               <div className="bg-surface-container-lowest border border-outline-border rounded-[24px] p-5 sm:p-8 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)]">
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
                   {/* Left: Mobile + OTP Verification Form (7 cols) */}
-                  <form onSubmit={handleVerifyOtp} className="lg:col-span-7 flex flex-col gap-5">
+                  <form noValidate onSubmit={handleVerifyOtp} className="lg:col-span-7 flex flex-col gap-5">
                     <div>
                       <div className="flex flex-wrap items-center gap-2 mb-3">
                         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-status-confirmed-bg text-status-confirmed-text text-xs font-semibold">
@@ -1442,6 +1476,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                             id="onb-mobile"
                             type="tel"
                             required
+                            aria-invalid={Boolean(errorMsg && mobile.replace(/\D/g, '').length < 10)}
                             value={mobile}
                             onChange={(e) => {
                               setMobile(e.target.value);
@@ -1507,6 +1542,9 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                               inputMode="numeric"
                               maxLength={6}
                               aria-label={`OTP digit ${idx + 1}`}
+                              aria-invalid={Boolean(
+                                errorMsg && otpRequested && otpValue.trim().length < 6 && !digit
+                              )}
                               value={digit}
                               onChange={(e) => handleOtpDigitChange(idx, e.target.value)}
                               onKeyDown={(e) => handleOtpKeyDown(idx, e)}
@@ -1692,7 +1730,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                   </p>
                 </div>
 
-                <form onSubmit={handleSaveProfile} className="space-y-5">
+                <form noValidate onSubmit={handleSaveProfile} className="space-y-5">
                   <div>
                     <label
                       htmlFor="onb-name"
@@ -1704,6 +1742,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                       id="onb-name"
                       type="text"
                       required
+                      aria-invalid={Boolean(errorMsg && fullName.trim().length < 2)}
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
                       placeholder="e.g., Kavita Sharma"
@@ -1776,7 +1815,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
               <div className="bg-surface-container-lowest border border-outline-border rounded-[24px] p-5 sm:p-8 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)]">
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
                   {/* Left: Business Form (7 cols) */}
-                  <form onSubmit={handleSaveBusiness} className="lg:col-span-7 flex flex-col gap-6">
+                  <form noValidate onSubmit={handleSaveBusiness} className="lg:col-span-7 flex flex-col gap-6">
                     <div>
                       <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-status-confirmed-bg text-primary-container text-xs font-semibold mb-2.5">
                         <Store className="w-3.5 h-3.5" />
@@ -1808,6 +1847,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                           id="onb-biz"
                           type="text"
                           required
+                          aria-invalid={Boolean(errorMsg && businessName.trim().length < 2)}
                           value={businessName}
                           onChange={(e) => setBusinessName(e.target.value)}
                           placeholder="e.g., Sharma Kirana & General Store"
@@ -2079,7 +2119,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                   </p>
                 </div>
 
-                <form onSubmit={handleSaveOpeningCash} className="space-y-5">
+                <form noValidate onSubmit={handleSaveOpeningCash} className="space-y-5">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label
@@ -2098,6 +2138,14 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                           min="0"
                           step="1"
                           placeholder="0"
+                          aria-invalid={Boolean(
+                            errorMsg &&
+                              (!Number.isFinite(
+                                openingCashRupees.trim() === '' ? 0 : Number(openingCashRupees)
+                              ) ||
+                                (openingCashRupees.trim() === '' ? 0 : Number(openingCashRupees)) <
+                                  0)
+                          )}
                           value={openingCashRupees}
                           onChange={(e) => setOpeningCashRupees(e.target.value)}
                           className="w-full h-[52px] pl-9 pr-4 rounded-xl bg-surface-container-low text-base font-semibold tabular-nums text-on-surface focus:bg-surface-container-lowest focus:outline-none focus:ring-2 focus:ring-primary-container"
@@ -2121,6 +2169,14 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                           min="0"
                           step="1"
                           placeholder="0"
+                          aria-invalid={Boolean(
+                            errorMsg &&
+                              (!Number.isFinite(
+                                openingBankRupees.trim() === '' ? 0 : Number(openingBankRupees)
+                              ) ||
+                                (openingBankRupees.trim() === '' ? 0 : Number(openingBankRupees)) <
+                                  0)
+                          )}
                           value={openingBankRupees}
                           onChange={(e) => setOpeningBankRupees(e.target.value)}
                           className="w-full h-[52px] pl-9 pr-4 rounded-xl bg-surface-container-low text-base font-semibold tabular-nums text-on-surface focus:bg-surface-container-lowest focus:outline-none focus:ring-2 focus:ring-primary-container"
@@ -2140,6 +2196,7 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
                       id="onb-date"
                       type="date"
                       required
+                      aria-invalid={Boolean(errorMsg && !openingDate)}
                       value={openingDate}
                       onChange={(e) => setOpeningDate(e.target.value)}
                       className="w-full h-[52px] px-4 rounded-xl bg-surface-container-low text-sm font-semibold tabular-nums text-on-surface focus:bg-surface-container-lowest focus:outline-none focus:ring-2 focus:ring-primary-container"

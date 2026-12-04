@@ -99,7 +99,7 @@ export const HelpTooltip: React.FC<HelpTooltipProps> = ({ content, label }) => {
         }}
         onFocus={() => setOpen(true)}
         onBlur={() => setOpen(false)}
-        className="w-3.5 h-3.5 text-stone-400 hover:text-stone-700 transition-colors cursor-pointer inline-flex items-center ml-1.5 focus:outline-none"
+        className="min-w-[44px] min-h-[44px] -my-3 -mx-1.5 text-stone-400 hover:text-stone-700 transition-colors cursor-pointer inline-flex items-center justify-center ml-0.5 focus:outline-none"
       >
         <HelpCircle className="w-3.5 h-3.5" />
       </button>
