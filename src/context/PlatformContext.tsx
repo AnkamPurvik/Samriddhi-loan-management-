@@ -5,6 +5,7 @@ export type PlatformRole = 'VENDOR' | 'LENDER_OFFICER' | 'LENDER_ADMIN' | 'PLATF
 
 export interface SessionUser {
   id: string;
+  username?: string | null;
   email?: string | null;
   mobile: string;
   fullName: string;
@@ -103,6 +104,15 @@ interface PlatformContextValue {
   loginWithDemoRole: (role: 'VENDOR' | 'LENDER_OFFICER') => Promise<void>;
   loginWithGoogle: (preferredRole?: 'VENDOR' | 'LENDER_OFFICER' | 'PLATFORM_ADMIN') => Promise<void>;
   loginWithAdminKey: (email: string, accessKey: string) => Promise<void>;
+  loginWithCredentials: (identifier: string, password: string) => Promise<void>;
+  signupWithCredentials: (input: {
+    fullName: string;
+    username: string;
+    email: string;
+    password: string;
+    mobile?: string;
+    role: 'VENDOR' | 'LENDER_OFFICER';
+  }) => Promise<SessionPayload>;
   applyAuthSession: (payload: SessionPayload, redirectRoute?: string) => void;
   logout: () => Promise<void>;
   dataRevision: number;
@@ -259,6 +269,39 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [applyAuthSession]
   );
 
+  const loginWithCredentials = useCallback(
+    async (identifier: string, password: string) => {
+      const payload = await apiRequest<SessionPayload>('/auth/login', {
+        method: 'POST',
+        body: { identifier, password },
+      });
+      applyAuthSession(payload);
+    },
+    [applyAuthSession]
+  );
+
+  const signupWithCredentials = useCallback(
+    async (input: {
+      fullName: string;
+      username: string;
+      email: string;
+      password: string;
+      mobile?: string;
+      role: 'VENDOR' | 'LENDER_OFFICER';
+    }) => {
+      const payload = await apiRequest<SessionPayload>('/auth/signup', {
+        method: 'POST',
+        body: input,
+      });
+      applyAuthSession(
+        payload,
+        input.role === 'VENDOR' ? '/onboarding' : '/lender/overview'
+      );
+      return payload;
+    },
+    [applyAuthSession]
+  );
+
   const loginWithGoogle = useCallback(
     async (preferredRole: 'VENDOR' | 'LENDER_OFFICER' | 'PLATFORM_ADMIN' = 'VENDOR') => {
       const { signInWithGoogleAndGetIdToken } = await import('../lib/firebaseAuthClient');
@@ -390,6 +433,8 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         loginWithDemoRole,
         loginWithGoogle,
         loginWithAdminKey,
+        loginWithCredentials,
+        signupWithCredentials,
         applyAuthSession,
         logout,
         dataRevision,

@@ -21,7 +21,9 @@ export const users = pgTable(
   {
     id: uuid('id').defaultRandom().primaryKey(),
     firebaseUid: text('firebase_uid').unique(),
+    username: text('username').unique(),
     email: text('email'),
+    passwordHash: text('password_hash'),
     mobile: text('mobile').notNull(),
     fullName: text('full_name').notNull(),
     role: text('role').notNull().default('VENDOR'), // VENDOR | LENDER_OFFICER | LENDER_ADMIN | PLATFORM_ADMIN
@@ -36,6 +38,7 @@ export const users = pgTable(
   },
   (table) => [
     index('idx_users_mobile').on(table.mobile),
+    index('idx_users_email').on(table.email),
     index('idx_users_role').on(table.role),
   ]
 );

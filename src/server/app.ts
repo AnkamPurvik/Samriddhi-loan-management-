@@ -74,8 +74,27 @@ export function configureApiRoutes(app: Express): Express {
   // Enable Brotli / Gzip compression for API JSON and static text assets
   app.use(httpCompressionMiddleware);
 
-  // Request parsing (4MB limit to support <=2MB base64 private document uploads)
-  app.use(express.json({ limit: '4mb' }));
+  // Guard against pre-consumed/pre-parsed request streams in serverless runtimes
+  const jsonParser = express.json({ limit: '4mb' });
+  app.use((req, res, next) => {
+    const maybePreparsed = req as Request & { readableEnded?: boolean; body?: unknown };
+    if (
+      req.method !== 'GET' &&
+      req.method !== 'HEAD' &&
+      maybePreparsed.readableEnded &&
+      maybePreparsed.body !== undefined
+    ) {
+      if (typeof maybePreparsed.body === 'string') {
+        try {
+          maybePreparsed.body = JSON.parse(maybePreparsed.body);
+        } catch {
+          // leave raw string if non-JSON
+        }
+      }
+      return next();
+    }
+    return jsonParser(req, res, next);
+  });
 
   // Health probe (supports optional ?deep=1 to verify active SQL connectivity & schema bootstrap)
   app.get('/api/v1/health', async (req, res) => {

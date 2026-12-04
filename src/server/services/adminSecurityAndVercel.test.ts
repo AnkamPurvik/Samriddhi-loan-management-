@@ -17,8 +17,16 @@ process.env.SESSION_SIGNING_SECRET = 'test-session-signing-secret-32-chars-minim
 process.env.VAULT_SIGNING_SECRET = 'test-vault-signing-secret-32-chars-minimum';
 
 const { createApiApp } = await import('../app.ts');
+const vercelModule = await import('../vercel.ts');
 const { savePrivateObject, readPrivateObject } = await import('./privateVault.ts');
 const { verifyAdminAccessKey, isAuthorizedAdminEmail } = await import('./adminAccess.ts');
+const {
+  hashPassword,
+  verifyPassword,
+  normalizeMobileNumber,
+  verifyOtpChallengeToken,
+} = await import('./passwordAuth.ts');
+const { hashOtpCode } = await import('./sessionAuth.ts');
 
 /**
  * In-process Express request dispatcher using genuine Node IncomingMessage + ServerResponse
@@ -154,7 +162,7 @@ test('End-to-end API security, clean-slate onboarding, vault storage, and admin 
       headers: { Cookie: cookiePair },
     });
     assert.equal(meCookie.status, 200);
-    assert.equal(meCookie.json.user.mobile, '9123456780');
+    assert.equal(meCookie.json.user.mobile, '+919123456780');
 
     // Create fresh business and verify ₹0 opening & ₹0 reserve floor
     await injectExpress(app, {
@@ -248,6 +256,155 @@ test('End-to-end API security, clean-slate onboarding, vault storage, and admin 
     });
     const retrieved = await readPrivateObject(saved.privateObjectKey);
     assert.equal(retrieved.toString('utf8'), 'Verified in PostgreSQL vault_objects');
+
+    // 6. Email + Username + Password Signup & Login + Hardened OTP flows
+    const hash = await hashPassword('StrongPass99');
+    assert.equal(await verifyPassword('StrongPass99', hash), true);
+    assert.equal(await verifyPassword('WrongPass99', hash), false);
+    assert.equal(normalizeMobileNumber('98765 43210'), '+919876543210');
+
+    // Public signup blocks PLATFORM_ADMIN escalation
+    const escalatedSignup = await injectExpress(app, {
+      method: 'POST',
+      url: '/api/v1/auth/signup',
+      body: {
+        fullName: 'Hacker',
+        username: 'hacker1',
+        email: 'hacker@samriddhi.test',
+        password: 'Password123',
+        role: 'PLATFORM_ADMIN',
+      },
+    });
+    assert.equal(escalatedSignup.status, 400);
+
+    // Clean Vendor Signup with Email + Username + Password
+    const credSignup = await injectExpress(app, {
+      method: 'POST',
+      url: '/api/v1/auth/signup',
+      body: {
+        fullName: 'Asha Kirana Owner',
+        username: 'Asha.Store',
+        email: 'Asha@Store.IN',
+        password: 'Password123',
+        mobile: '98700 11223',
+        role: 'VENDOR',
+      },
+    });
+    assert.equal(credSignup.status, 201);
+    assert.equal(credSignup.json.user.username, 'asha.store');
+    assert.equal(credSignup.json.user.email, 'asha@store.in');
+    assert.equal(credSignup.json.user.isDemo, false);
+    assert.equal(credSignup.json.businesses.length, 0);
+
+    // Duplicate username & email return clear 409 conflict
+    const dupUsername = await injectExpress(app, {
+      method: 'POST',
+      url: '/api/v1/auth/signup',
+      body: {
+        fullName: 'Another Owner',
+        username: 'asha.store',
+        email: 'other@store.in',
+        password: 'Password123',
+      },
+    });
+    assert.equal(dupUsername.status, 409);
+
+    const dupEmail = await injectExpress(app, {
+      method: 'POST',
+      url: '/api/v1/auth/signup',
+      body: {
+        fullName: 'Another Owner',
+        username: 'other.store',
+        email: 'asha@store.in',
+        password: 'Password123',
+      },
+    });
+    assert.equal(dupEmail.status, 409);
+
+    // Login by USERNAME + Password
+    const loginByUsername = await injectExpress(app, {
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      body: { identifier: 'asha.store', password: 'Password123' },
+    });
+    assert.equal(loginByUsername.status, 200);
+    assert.equal(loginByUsername.json.user.email, 'asha@store.in');
+
+    // Login by EMAIL + Password
+    const loginByEmail = await injectExpress(app, {
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      body: { identifier: 'ASHA@STORE.IN', password: 'Password123' },
+    });
+    assert.equal(loginByEmail.status, 200);
+    assert.equal(loginByEmail.json.user.username, 'asha.store');
+
+    // Wrong password returns 401
+    const badPasswordLogin = await injectExpress(app, {
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      body: { identifier: 'asha.store', password: 'WrongPassword1' },
+    });
+    assert.equal(badPasswordLogin.status, 401);
+
+    // Hardened OTP handles spaced vs unspaced numbers & issues stateless otpChallengeToken
+    const otpReq = await injectExpress(app, {
+      method: 'POST',
+      url: '/api/v1/auth/register',
+      body: { mobile: '99887 76655' },
+    });
+    assert.equal(otpReq.status, 201);
+    assert.equal(otpReq.json.mobile, '+919988776655');
+    assert.ok(otpReq.json.otpChallengeToken);
+    const challengeHash = await hashOtpCode('+919988776655', otpReq.json.simulatedOtpCode);
+    assert.equal(
+      await verifyOtpChallengeToken(
+        otpReq.json.otpChallengeToken,
+        '+91 99887 76655',
+        challengeHash
+      ),
+      true
+    );
+
+    const otpVerifyCrossFormat = await injectExpress(app, {
+      method: 'POST',
+      url: '/api/v1/auth/verify-otp',
+      body: {
+        mobile: '+91 99887-76655',
+        code: otpReq.json.simulatedOtpCode,
+        otpChallengeToken: otpReq.json.otpChallengeToken,
+      },
+    });
+    assert.equal(otpVerifyCrossFormat.status, 200);
+    assert.equal(otpVerifyCrossFormat.json.user.mobile, '+919988776655');
+
+    // 7. Vercel handler awaits complete async response before resolving
+    const rawHttpChunks: Buffer[] = [];
+    const vercelSock = Object.assign(
+      new Duplex({
+        read() {},
+        write(c, _e, cb) {
+          rawHttpChunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+          cb();
+        },
+      }),
+      { writable: true, readable: true, remoteAddress: '127.0.0.1' }
+    ) as unknown as net.Socket;
+    const vReq = new IncomingMessage(vercelSock);
+    vReq.method = 'GET';
+    vReq.url = '/api/v1/health?deep=1';
+    vReq.headers = { host: 'vercel.local', 'accept-encoding': 'identity' };
+    const vRes = new ServerResponse(vReq);
+    vRes.assignSocket(vercelSock);
+    const handlerPromise = vercelModule.default(vReq, vRes);
+    vReq.push(null);
+    await handlerPromise;
+    assert.equal(vRes.writableEnded, true);
+    assert.equal(vRes.statusCode, 200);
+    const rawHttp = Buffer.concat(rawHttpChunks).toString('utf8');
+    const bodyStart = rawHttp.indexOf('\r\n\r\n');
+    const vHealth = JSON.parse(rawHttp.slice(bodyStart + 4)) as { status: string };
+    assert.equal(vHealth.status, 'ok');
   } finally {
     fs.rmSync(tempPgDir, { recursive: true, force: true });
   }
