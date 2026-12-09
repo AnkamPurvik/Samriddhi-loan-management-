@@ -17,8 +17,6 @@ import {
   Landmark,
   ShieldCheck,
   Receipt,
-  Sparkles,
-  FileSpreadsheet,
 } from 'lucide-react';
 import { usePlatform } from '../../context/PlatformContext';
 import { ApiError, apiRequest, formatPaise } from '../../lib/apiClient';

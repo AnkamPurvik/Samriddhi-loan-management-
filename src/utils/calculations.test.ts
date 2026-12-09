@@ -246,3 +246,70 @@ test('calculateRepaymentReadiness evaluates healthy vs critical deficit scenario
   assert.equal(healthy.repaymentGap, 0); // Clamped >= 0
   assert.equal(healthy.riskLevel, RiskAlertLevel.HEALTHY);
 });
+
+test('Phase 4 Edge Cases: 0% 1-month disclosure, negative working capital, overdue rollover & partial schedule', () => {
+  const zeroSingle = calculateLoanDisclosure(10000, 0, 1, 0);
+  assert.equal(zeroSingle.totalInterestPayable, 0);
+  assert.equal(zeroSingle.monthlyInstallment, 10000);
+  assert.equal(zeroSingle.effectiveAprPct, 0);
+
+  const sched = generateRepaymentSchedule('LN-SHORT', 5000, 0, 1, '2026-12-01');
+  assert.equal(sched.length, 1);
+  assert.equal(sched[0].principalAmount, 5000);
+  assert.equal(sched[0].totalAmount, 5000);
+
+  // Negative working capital with partial overdue schedule
+  const negCapLoan: LoanFacility = {
+    id: 'LN-OVR',
+    vendorId: 'v-neg',
+    vendorName: 'Test',
+    businessName: 'Shop',
+    businessCategory: 'Kirana',
+    lenderName: 'MFI',
+    loanPurpose: 'Stock',
+    sanctionedAmount: 5000,
+    disbursedAmount: 5000,
+    remainingPrincipal: 4000,
+    interestRateAnnual: 12,
+    tenureMonths: 2,
+    status: LoanStatus.DISBURSED,
+    appliedDate: '2026-10-01',
+    schedule: [
+      {
+        id: 'i-ovr',
+        loanId: 'LN-OVR',
+        installmentNumber: 1,
+        dueDate: '2026-11-05',
+        principalAmount: 2500,
+        interestAmount: 100,
+        totalAmount: 2600,
+        paidAmount: 1000,
+        status: RepaymentStatus.PARTIAL,
+      },
+    ],
+    documentsVerified: { kycVerified: true, shopLicenseVerified: true, cashFlowConsented: true },
+  };
+
+  const negFin = calculateVendorFinancials(
+    [
+      {
+        id: 'tx-sale-1',
+        vendorId: 'v-neg',
+        date: '2026-11-10',
+        timestamp: '2026-11-10T10:00:00Z',
+        description: 'Counter sales',
+        amount: 300.55,
+        type: TransactionType.INCOME,
+        category: 'Daily Sales',
+        paymentMode: PaymentMode.CASH,
+        isHouseholdDraw: false,
+      },
+    ],
+    [negCapLoan],
+    -1500.25,
+    '2026-11-11'
+  );
+  assert.equal(negFin.availableCash, -1199.7); // -1500.25 + 300.55 exact paise math
+  assert.equal(negFin.upcoming7DayDues, 1600); // Overdue partial remaining 2600 - 1000 = 1600
+  assert.equal(negFin.riskAlertLevel, RiskAlertLevel.CRITICAL_DEFICIT);
+});

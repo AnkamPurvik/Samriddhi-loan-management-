@@ -1,6 +1,0 @@
-{
-  "summary":  "Full architectural and visual redesign plan for the Samriddhi Lender Command Console (all 5 tabs: Overview, Borrower Queue with 5 C's Underwriting Scorecard, Applications with KFS & Recovery Pathways, Reconciliation Workbench, and Portfolio Reports with PAR & Sector Analytics), enriched 6-vendor multi-tier PostgreSQL portfolio seeding, and the animated Midnight Sapphire Vault Boot workspace loading experience.",
-  "updatedAt":  "2026-11-28T06:34:53.150667635Z",
-  "requestFeedback":  true,
-  "userFacing":  true
-}

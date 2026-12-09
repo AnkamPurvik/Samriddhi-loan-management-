@@ -9,9 +9,11 @@ ALTER TABLE loans ENABLE ROW LEVEL SECURITY;
 ALTER TABLE consents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE consent_access_events ENABLE ROW LEVEL SECURITY;
 
--- Example tenant-scoped policies using per-transaction session settings:
--- SET LOCAL app.current_user_id = '<uuid>';
--- SET LOCAL app.current_user_role = 'VENDOR' | 'LENDER_OFFICER' | 'PLATFORM_ADMIN';
+-- Example tenant-scoped policies using strictly transaction-local session settings:
+-- SELECT set_config('app.current_user_id', '<uuid>', true);
+-- SELECT set_config('app.current_user_role', 'VENDOR' | 'LENDER_OFFICER' | 'PLATFORM_ADMIN', true);
+-- (Uses transaction-local set_config(..., true) / SET LOCAL via withRlsTransaction();
+--  NEVER session-scoped SET on shared pg.Pool connections.)
 
 CREATE POLICY vendor_business_isolation ON businesses
   USING (

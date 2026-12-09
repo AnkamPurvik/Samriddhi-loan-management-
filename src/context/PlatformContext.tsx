@@ -1,5 +1,13 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { apiRequest, setApiAccessToken } from '../lib/apiClient';
+import React, {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useCallback,
+  useMemo,
+  useRef,
+} from 'react';
+import { apiRequest, setApiAccessToken, setUnauthorizedHandler } from '../lib/apiClient';
 
 export type PlatformRole = 'VENDOR' | 'LENDER_OFFICER' | 'LENDER_ADMIN' | 'PLATFORM_ADMIN';
 
@@ -422,46 +430,102 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
   }, [loginWithDemoRole, navigate, refreshNotifications]);
 
-  const activeBusiness = businesses.find((b) => b.id === activeBusinessId) || businesses[0] || null;
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      if (!user) return;
+      setApiAccessToken(null);
+      setUser(null);
+      setVendor(null);
+      setBusinesses([]);
+      setActiveBusinessIdState(null);
+      setInstitution(null);
+      setInstitutionMember(null);
+      setNotifications([]);
+      navigate('/login');
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [navigate, user]);
+
+  const activeBusiness = useMemo(
+    () => businesses.find((b) => b.id === activeBusinessId) || businesses[0] || null,
+    [businesses, activeBusinessId]
+  );
+
+  const setActiveBusinessId = useCallback(
+    (id: string) => {
+      setActiveBusinessIdState(id);
+      bumpDataRevision();
+    },
+    [bumpDataRevision]
+  );
+
+  const contextValue = useMemo<PlatformContextValue>(
+    () => ({
+      route,
+      navigate,
+      isLoadingSession,
+      isBootstrappingSession,
+      pendingLaunchRole,
+      isAuthenticated: Boolean(user),
+      user,
+      vendor,
+      businesses,
+      activeBusinessId: activeBusiness?.id || null,
+      activeBusiness,
+      setActiveBusinessId,
+      institution,
+      institutionMember,
+      notifications,
+      lang,
+      setLang,
+      refreshSession,
+      refreshNotifications,
+      markNotificationRead,
+      loginWithDemoRole,
+      loginWithGoogle,
+      loginWithAdminKey,
+      loginWithCredentials,
+      signupWithCredentials,
+      applyAuthSession,
+      logout,
+      dataRevision,
+      bumpDataRevision,
+      isEphemeralDb,
+    }),
+    [
+      route,
+      navigate,
+      isLoadingSession,
+      isBootstrappingSession,
+      pendingLaunchRole,
+      user,
+      vendor,
+      businesses,
+      activeBusiness,
+      setActiveBusinessId,
+      institution,
+      institutionMember,
+      notifications,
+      lang,
+      setLang,
+      refreshSession,
+      refreshNotifications,
+      markNotificationRead,
+      loginWithDemoRole,
+      loginWithGoogle,
+      loginWithAdminKey,
+      loginWithCredentials,
+      signupWithCredentials,
+      applyAuthSession,
+      logout,
+      dataRevision,
+      bumpDataRevision,
+      isEphemeralDb,
+    ]
+  );
 
   return (
-    <PlatformContext.Provider
-      value={{
-        route,
-        navigate,
-        isLoadingSession,
-        isBootstrappingSession,
-        pendingLaunchRole,
-        isAuthenticated: Boolean(user),
-        user,
-        vendor,
-        businesses,
-        activeBusinessId: activeBusiness?.id || null,
-        activeBusiness,
-        setActiveBusinessId: (id) => {
-          setActiveBusinessIdState(id);
-          bumpDataRevision();
-        },
-        institution,
-        institutionMember,
-        notifications,
-        lang,
-        setLang,
-        refreshSession,
-        refreshNotifications,
-        markNotificationRead,
-        loginWithDemoRole,
-        loginWithGoogle,
-        loginWithAdminKey,
-        loginWithCredentials,
-        signupWithCredentials,
-        applyAuthSession,
-        logout,
-        dataRevision,
-        bumpDataRevision,
-        isEphemeralDb,
-      }}
-    >
+    <PlatformContext.Provider value={contextValue}>
       {children}
     </PlatformContext.Provider>
   );

@@ -479,6 +479,41 @@ test('End-to-end API security, clean-slate onboarding, vault storage, and admin 
       }
       g._samriddhiDbMode = origDbMode;
     }
+
+    // 9. Phase 3 hardening: Authenticated /api/v1/cron/outbox & cross-institution document review IDOR check
+    const unauthCron = await injectExpress(app, { method: 'GET', url: '/api/v1/cron/outbox' });
+    assert.equal(unauthCron.status, 401);
+
+    const origCronSecret = process.env.CRON_SECRET;
+    process.env.CRON_SECRET = 'cron-test-secret-key-32-chars-min';
+    try {
+      const badCron = await injectExpress(app, {
+        method: 'GET',
+        url: '/api/v1/cron/outbox',
+        headers: { Authorization: 'Bearer wrong-secret' },
+      });
+      assert.equal(badCron.status, 401);
+
+      const goodCron = await injectExpress(app, {
+        method: 'GET',
+        url: '/api/v1/cron/outbox',
+        headers: { Authorization: 'Bearer cron-test-secret-key-32-chars-min' },
+      });
+      assert.equal(goodCron.status, 200);
+      assert.equal(goodCron.json.status, 'ok');
+    } finally {
+      if (origCronSecret === undefined) delete process.env.CRON_SECRET;
+      else process.env.CRON_SECRET = origCronSecret;
+    }
+
+    // Cross-institution /lender/documents/:id/review check
+    const docIdRes = await injectExpress(app, {
+      method: 'PATCH',
+      url: '/api/v1/lender/documents/not-a-uuid/review',
+      headers: { Authorization: `Bearer ${validAdminLogin.json.token}` },
+      body: { reviewStatus: 'VERIFIED' },
+    });
+    assert.equal(docIdRes.status, 400);
   } finally {
     fs.rmSync(tempPgDir, { recursive: true, force: true });
   }

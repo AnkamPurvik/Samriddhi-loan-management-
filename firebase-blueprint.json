@@ -7,13 +7,13 @@
       "properties": {
         "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "mobileNumber": { "type": "string", "minLength": 10, "maxLength": 15 },
+        "mobileNumber": { "type": "string", "minLength": 10, "maxLength": 15, "pattern": "^\\+?[0-9]{10,15}$" },
         "email": { "type": "string", "maxLength": 200 },
         "accountType": { "type": "string", "enum": ["VENDOR", "LENDER_OFFICER"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["userId", "fullName", "mobileNumber", "accountType", "createdAt", "updatedAt"]
+      "required": ["userId", "fullName", "mobileNumber", "email", "accountType", "createdAt", "updatedAt"]
     },
     "Vendor": {
       "title": "Vendor",
@@ -39,7 +39,7 @@
         "businessType": { "type": "string", "maxLength": 80 },
         "location": { "type": "string", "maxLength": 120 },
         "operatingYears": { "type": "number" },
-        "initialWorkingCapital": { "type": "number" },
+        "initialWorkingCapital": { "type": "number", "minimum": -10000000, "maximum": 10000000 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -81,10 +81,10 @@
         "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "vendorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "date": { "type": "string", "maxLength": 20 },
+        "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 20 },
         "description": { "type": "string", "minLength": 1, "maxLength": 200 },
-        "amount": { "type": "number" },
-        "type": { "type": "string", "enum": ["INCOME", "BUSINESS_EXPENSE", "HOUSEHOLD_DRAW"] },
+        "amount": { "type": "number", "minimum": 0.01, "maximum": 10000000 },
+        "type": { "type": "string", "enum": ["INCOME", "BUSINESS_EXPENSE", "HOUSEHOLD_DRAW", "LOAN_DISBURSAL", "LOAN_REPAYMENT"] },
         "category": { "type": "string", "maxLength": 80 },
         "paymentMode": { "type": "string", "enum": ["UPI", "CASH", "BANK_TRANSFER"] },
         "isHouseholdDraw": { "type": "boolean" },
@@ -109,15 +109,15 @@
         "disbursedAmount": { "type": "number" },
         "remainingPrincipal": { "type": "number" },
         "interestRateAnnual": { "type": "number" },
-        "tenureMonths": { "type": "number" },
+        "tenureMonths": { "type": "integer", "minimum": 1, "maximum": 120 },
         "status": { "type": "string", "enum": ["DRAFT", "SUBMITTED", "UNDER_REVIEW", "APPROVED", "SANCTIONED", "DISBURSED", "CLOSED", "REJECTED"] },
-        "appliedDate": { "type": "string", "maxLength": 20 },
-        "nextDueDate": { "type": "string", "maxLength": 20 },
-        "nextInstallmentAmount": { "type": "number" },
+        "appliedDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 20 },
+        "nextDueDate": { "type": "string", "pattern": "^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$", "maxLength": 20 },
+        "nextInstallmentAmount": { "type": "number", "minimum": 0, "maximum": 10000000 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["userId", "vendorId", "businessId", "vendorName", "businessName", "businessType", "lenderName", "loanPurpose", "principalAmount", "disbursedAmount", "remainingPrincipal", "interestRateAnnual", "tenureMonths", "status", "appliedDate", "createdAt", "updatedAt"]
+      "required": ["userId", "vendorId", "businessId", "vendorName", "businessName", "businessType", "lenderName", "loanPurpose", "principalAmount", "disbursedAmount", "remainingPrincipal", "interestRateAnnual", "tenureMonths", "status", "appliedDate", "nextDueDate", "nextInstallmentAmount", "createdAt", "updatedAt"]
     },
     "RepaymentSchedule": {
       "title": "RepaymentSchedule",
@@ -127,8 +127,8 @@
         "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "vendorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "loanId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "installmentNumber": { "type": "number" },
-        "dueDate": { "type": "string", "maxLength": 20 },
+        "installmentNumber": { "type": "integer", "minimum": 1, "maximum": 120 },
+        "dueDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 20 },
         "principalAmount": { "type": "number" },
         "interestAmount": { "type": "number" },
         "totalAmount": { "type": "number" },

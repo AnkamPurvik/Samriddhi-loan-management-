@@ -11,7 +11,6 @@ import {
   FileSpreadsheet,
   Lock,
   Fingerprint,
-  Sparkles,
   FileCheck2,
   Building2,
 } from 'lucide-react';

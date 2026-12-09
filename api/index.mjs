@@ -16,6 +16,7 @@ export default async function handler(req, res) {
     }
     return await cachedHandler(req, res);
   } catch (err) {
+    const isProd = process.env.NODE_ENV === 'production';
     console.error('Vercel serverless bootstrap error:', err);
     if (!res.headersSent) {
       res.statusCode = 500;
@@ -24,9 +25,12 @@ export default async function handler(req, res) {
       res.end(
         JSON.stringify({
           error: 'Serverless function bootstrap failed.',
-          message: err instanceof Error ? err.message : String(err),
-          code: err && typeof err === 'object' && 'code' in err ? err.code : null,
-          stack: err instanceof Error ? err.stack : null,
+          ...(isProd
+            ? {}
+            : {
+                message: err instanceof Error ? err.message : String(err),
+                code: err && typeof err === 'object' && 'code' in err ? err.code : null,
+              }),
         })
       );
     }

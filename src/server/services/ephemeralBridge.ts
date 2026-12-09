@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import { eq, inArray } from 'drizzle-orm';
-import { db, getDatabaseDiagnostics } from '../../db/index.ts';
+import { db } from '../../db/index.ts';
 import { businessMemberships, businesses, users, vendors } from '../../db/schema.ts';
+import { isEphemeralSyncEnabled } from './ephemeralWorkspace.ts';
 import {
   appendSetCookie,
   buildMobileLookupCandidates,
@@ -60,7 +61,7 @@ async function signPayload(payloadB64: string): Promise<string> {
 }
 
 async function readSnapshotsFromCookie(req: Request): Promise<EphemeralAccountSnapshot[]> {
-  if (!getDatabaseDiagnostics().isEphemeralFallback) {
+  if (!isEphemeralSyncEnabled()) {
     return [];
   }
   const rawCookie = parseCookieHeader(req.headers.cookie)[EPHEMERAL_ACCOUNT_COOKIE];
@@ -99,7 +100,7 @@ export async function syncEphemeralAccountCookie(
   res: Response,
   userId: string
 ): Promise<void> {
-  if (!getDatabaseDiagnostics().isEphemeralFallback) {
+  if (!isEphemeralSyncEnabled()) {
     return;
   }
 
@@ -186,7 +187,7 @@ export async function rehydrateEphemeralAccountFromCookie(
   req: Request,
   criteria: { userId?: string; identifier?: string; mobileCandidates?: string[] }
 ): Promise<typeof users.$inferSelect | null> {
-  if (!getDatabaseDiagnostics().isEphemeralFallback) {
+  if (!isEphemeralSyncEnabled()) {
     return null;
   }
 

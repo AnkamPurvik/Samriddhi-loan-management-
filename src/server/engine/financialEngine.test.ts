@@ -220,3 +220,53 @@ test('Cash-plan trajectory emits daily dated points and ends at endingLiquidityA
     );
   }
 });
+
+import {
+  addMonthsIST,
+  daysBetweenIST,
+  getTodayIST,
+} from '../../shared/financialEngine.ts';
+
+test('Phase 4 Edge Cases: 0% interest, 1-month tenure, overpayment rejection, Jan 31 clamping & IST boundaries', () => {
+  // 1. 0% interest & single-month tenure amortization
+  const zeroOne = generateAmortizationSchedulePaise({
+    sanctionedPrincipalPaise: rupeesToPaise(15000),
+    annualInterestRatePct: 0,
+    tenureMonths: 1,
+    processingFeePct: 0,
+    startDate: '2026-01-31',
+  });
+  assert.equal(zeroOne.schedule.length, 1);
+  assert.equal(zeroOne.schedule[0].dueDate, '2026-02-28'); // Jan 31 + 1 month clamps cleanly to Feb 28
+  assert.equal(zeroOne.schedule[0].principalDuePaise, rupeesToPaise(15000));
+  assert.equal(zeroOne.schedule[0].interestDuePaise, 0);
+  assert.equal(zeroOne.termsSnapshot.totalPaybackPaise, rupeesToPaise(15000));
+
+  // 2. Overpayment rejection (> total open due) -> NEEDS_REVIEW with zero allocation
+  const overpay = evaluatePaymentMatch({
+    existingCallbackIds: [],
+    providerCallbackId: 'CB-OVER-1',
+    reportedReference: 'UTR-OVER',
+    providerReference: 'UTR-OVER',
+    reportedAmountPaise: rupeesToPaise(5000),
+    confirmedAmountPaise: rupeesToPaise(5000),
+    openSchedules: [
+      {
+        id: 's1',
+        installmentNumber: 1,
+        dueDate: '2026-12-01',
+        feesRemainingPaise: 0,
+        interestRemainingPaise: rupeesToPaise(200),
+        principalRemainingPaise: rupeesToPaise(1800),
+      },
+    ],
+  });
+  assert.equal(overpay.outcome, 'NEEDS_REVIEW');
+  assert.equal(overpay.allocations.length, 0);
+  assert.match(overpay.reason, /exceeds total open loan balance/i);
+
+  // 3. Explicit Asia/Kolkata IST boundary check (20:00 UTC on Dec 8 is 01:30 IST on Dec 9)
+  assert.equal(getTodayIST(new Date('2026-12-08T20:00:00Z')), '2026-12-09');
+  assert.equal(daysBetweenIST('2026-12-09', '2026-12-06'), -3); // Overdue by 3 days
+  assert.equal(addMonthsIST('2024-01-31', 1), '2024-02-29'); // Leap year Feb 29
+});

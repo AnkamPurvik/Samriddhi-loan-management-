@@ -7,7 +7,14 @@ import { db, ensureDatabaseReady } from '../../db/index.ts';
 import { vaultObjects } from '../../db/schema.ts';
 import { getSigningSecret } from './runtimeSecrets.ts';
 
-function resolveLegacyVaultPath(objectKey: string): string | null {
+function isLocalDevDiskAllowed(): boolean {
+  return process.env.NODE_ENV !== 'production' && !process.env.VERCEL;
+}
+
+function resolveLegacyLocalVaultPath(objectKey: string): string | null {
+  if (!isLocalDevDiskAllowed()) {
+    return null;
+  }
   const sanitizedKey = objectKey.replace(/^\/+/, '').replace(/\.\./g, '');
   const roots = [
     path.resolve(process.cwd(), '.private-vault'),
@@ -29,16 +36,19 @@ export async function savePrivateObject(params: {
   contentType?: string;
 }): Promise<{ privateObjectKey: string; sizeBytes: number }> {
   await ensureDatabaseReady();
-  const safeBaseName = params.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'file.bin';
+  const safeBaseName =
+    params.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'file.bin';
   const uniquePrefix = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
   const privateObjectKey = `${params.folder}/${uniquePrefix}-${safeBaseName}`;
   const sizeBytes = params.contentBuffer.length;
+  const contentType = params.contentType || 'application/octet-stream';
 
+  // Store exclusively in persistent DB vault_objects (never local disk -> EROFS safe on Vercel)
   await db
     .insert(vaultObjects)
     .values({
       objectPath: privateObjectKey,
-      contentType: params.contentType || 'application/octet-stream',
+      contentType,
       fileName: safeBaseName,
       sizeBytes,
       dataBase64: params.contentBuffer.toString('base64'),
@@ -60,8 +70,8 @@ export async function readPrivateObject(privateObjectKey: string): Promise<Buffe
     return Buffer.from(rows[0].dataBase64, 'base64');
   }
 
-  // Fallback for legacy pre-existing files on local disk
-  const legacyPath = resolveLegacyVaultPath(privateObjectKey);
+  // Strictly scoped local-dev-only fallback for legacy files; disabled in production/Vercel
+  const legacyPath = resolveLegacyLocalVaultPath(privateObjectKey);
   if (legacyPath) {
     return fs.readFileSync(legacyPath);
   }

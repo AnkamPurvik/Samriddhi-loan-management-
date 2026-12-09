@@ -21,8 +21,43 @@ if (!isFirebaseConfigured) {
 }
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const FIRESTORE_DATABASE_ID =
+  firebaseConfig.firestoreDatabaseId || '(default)';
+export const db = getFirestore(app, FIRESTORE_DATABASE_ID);
 export const auth = getAuth(app);
+
+// Optional Analytics / App Check must stay disabled whenever measurementId or recaptchaSiteKey is empty.
+export const isAnalyticsEnabled = Boolean(
+  typeof window !== 'undefined' && firebaseConfig.measurementId?.trim()
+);
+export const isAppCheckEnabled = Boolean(
+  typeof window !== 'undefined' && firebaseConfig.recaptchaSiteKey?.trim()
+);
+
+export async function initOptionalFirebaseServices(): Promise<void> {
+  if (!isFirebaseConfigured || typeof window === 'undefined') return;
+  if (isAnalyticsEnabled) {
+    try {
+      const { getAnalytics, isSupported } = await import('firebase/analytics');
+      if (await isSupported()) {
+        getAnalytics(app);
+      }
+    } catch (err) {
+      console.warn('[Samriddhi Firebase Analytics]: skipped initialization:', err);
+    }
+  }
+  if (isAppCheckEnabled) {
+    try {
+      const { initializeAppCheck, ReCaptchaV3Provider } = await import('firebase/app-check');
+      initializeAppCheck(app, {
+        provider: new ReCaptchaV3Provider(firebaseConfig.recaptchaSiteKey),
+        isTokenAutoRefreshEnabled: true,
+      });
+    } catch (err) {
+      console.warn('[Samriddhi Firebase App Check]: skipped initialization:', err);
+    }
+  }
+}
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -111,14 +146,13 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function testConnection() {
+export async function testFirestoreConnection(): Promise<void> {
+  if (!auth.currentUser) return;
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await getDocFromServer(doc(db, 'users', auth.currentUser.uid));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
     }
   }
 }
-
-testConnection();

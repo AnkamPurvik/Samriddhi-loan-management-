@@ -16,12 +16,13 @@ import {
   vendors,
 } from '../../db/schema.ts';
 import {
+  addDaysIST,
   computeThreeScenarioForecast,
   formatPaiseINR,
+  getTodayIST,
   type FinancialIntelligenceOutput,
-} from '../engine/financialEngine.ts';
+} from '../../shared/financialEngine.ts';
 
-let workerTimer: NodeJS.Timeout | null = null;
 let isProcessing = false;
 
 /**
@@ -76,8 +77,8 @@ export async function recomputeBusinessIntelligence(
 
   const activeTxs = txRows.filter((t) => t.status === 'POSTED');
 
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const weekAgoDate = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const todayStr = getTodayIST();
+  const weekAgoDate = addDaysIST(todayStr, -7);
 
   let totalIncomePaise = 0;
   let cashIncomePaise = 0;
@@ -146,9 +147,7 @@ export async function recomputeBusinessIntelligence(
     .where(and(eq(loans.businessId, businessId), eq(loans.status, 'DISBURSED')));
 
   const windowStart = activePlan?.startDate || todayStr;
-  const defaultWindowEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
-    .toISOString()
-    .slice(0, 10);
+  const defaultWindowEnd = addDaysIST(todayStr, 30);
   const windowEnd = activePlan?.endDate || defaultWindowEnd;
   const reserveFloorPaise = activePlan ? activePlan.reserveFloorPaise : bizLoans.length > 0 ? 300000 : 0;
 
@@ -341,8 +340,8 @@ export async function recomputeBusinessIntelligence(
 }
 
 /**
- * Processes a batch of pending committed outbox_events.
- * Isolated try/catch per event ensures async failure retries without rolling back domain commits.
+ * Claims pending outbox events atomically with PostgreSQL FOR UPDATE SKIP LOCKED
+ * and dispatches each event with isolated retry handling. Safe for concurrent serverless cron invocations.
  */
 export async function processOutboxBatchOnce(): Promise<{ processed: number; failed: number }> {
   if (isProcessing) return { processed: 0, failed: 0 };
@@ -352,20 +351,29 @@ export async function processOutboxBatchOnce(): Promise<{ processed: number; fai
 
   try {
     const now = new Date();
-    const pendingEvents = await db
-      .select()
-      .from(outboxEvents)
-      .where(and(eq(outboxEvents.state, 'PENDING'), lte(outboxEvents.nextRetryAt, now)))
-      .orderBy(asc(outboxEvents.createdAt))
-      .limit(10);
+    const claimedEvents = await db.transaction(async (tx) => {
+      const rows = await tx
+        .select()
+        .from(outboxEvents)
+        .where(and(eq(outboxEvents.state, 'PENDING'), lte(outboxEvents.nextRetryAt, now)))
+        .orderBy(asc(outboxEvents.createdAt))
+        .limit(10)
+        .for('update', { skipLocked: true });
 
-    for (const evt of pendingEvents) {
-      try {
-        await db
+      if (rows.length === 0) return [];
+
+      for (const evt of rows) {
+        await tx
           .update(outboxEvents)
           .set({ state: 'PROCESSING', attempts: evt.attempts + 1, updatedAt: new Date() })
           .where(eq(outboxEvents.id, evt.id));
+      }
 
+      return rows;
+    });
+
+    for (const evt of claimedEvents) {
+      try {
         const payload = evt.payload as Record<string, unknown>;
         const businessId = typeof payload.businessId === 'string' ? payload.businessId : null;
 
@@ -405,7 +413,7 @@ export async function processOutboxBatchOnce(): Promise<{ processed: number; fai
       }
     }
   } catch (err) {
-    console.error('Outbox poller tick encountered a database error:', err);
+    console.error('Outbox processor encountered a database error:', err);
   } finally {
     isProcessing = false;
   }
@@ -425,12 +433,4 @@ export async function triggerOutboxProcessing(): Promise<void> {
   setImmediate(() => {
     void processOutboxBatchOnce();
   });
-}
-
-export function startOutboxWorker(intervalMs = 8000) {
-  if (workerTimer || process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) return;
-  // Delay first tick so server boots cleanly without eager DB probes at module import time
-  workerTimer = setInterval(() => {
-    void processOutboxBatchOnce();
-  }, intervalMs);
 }

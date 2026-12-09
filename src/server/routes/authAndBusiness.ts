@@ -14,7 +14,6 @@ import {
   institutions,
   notifications,
   auditLogs,
-  transactions,
   dataSources,
   authorizedAdmins,
   supportTickets,
@@ -1076,8 +1075,10 @@ authAndBusinessRouter.post('/lender/institution', requireAuth, async (req: Authe
 });
 
 // Self-service support ticket submission for Vendors and Lenders
+const UUID_HEX_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const createSupportTicketSchema = z.object({
-  businessId: z.string().uuid().optional(),
+  businessId: z.string().regex(UUID_HEX_RE, 'Valid businessId UUID required.').optional(),
   subject: z.string().trim().min(4).max(160),
   description: z.string().trim().min(6).max(2000),
   category: z.enum(['RECONCILIATION', 'CONSENT', 'ACCOUNT', 'TECHNICAL']).default('ACCOUNT'),
@@ -1089,6 +1090,13 @@ authAndBusinessRouter.post('/support-tickets', requireAuth, async (req: AuthedRe
     const parsed = createSupportTicketSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Subject (4+ chars) and details (6+ chars) are required.' });
+    }
+    if (
+      parsed.data.businessId &&
+      req.authUser!.role !== 'PLATFORM_ADMIN' &&
+      !(await assertBusinessAccess(req.authUser!.id, parsed.data.businessId))
+    ) {
+      return res.status(403).json({ error: 'Forbidden: No membership on this business.' });
     }
     const [ticket] = await db
       .insert(supportTickets)

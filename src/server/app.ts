@@ -1,10 +1,15 @@
 import express, { type Express, type Request, type Response, type NextFunction } from 'express';
+import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { checkDbHealth, ensureDatabaseReady, getDatabaseDiagnostics } from '../db/index.ts';
 import { authAndBusinessRouter } from './routes/authAndBusiness.ts';
 import { cashbookAndPlansRouter } from './routes/cashbookAndPlans.ts';
 import { loansAndPaymentsRouter } from './routes/loansAndPayments.ts';
-import { consentLenderAdminRouter } from './routes/consentLenderAdmin.ts';
+import { consentRouter } from './routes/consent.ts';
+import { lenderRouter } from './routes/lender.ts';
+import { adminRouter } from './routes/admin.ts';
+import { processOutboxBatchOnce } from './worker/outboxWorker.ts';
+import { requireAuth, requireRole, type AuthedRequest } from './services/sessionAuth.ts';
 
 const COMPRESSIBLE_RE =
   /^(text\/|application\/(json|javascript|xml|manifest\+json)|image\/svg\+xml)/i;
@@ -127,16 +132,57 @@ export function configureApiRoutes(app: Express): Express {
       console.error('Database initialization error:', err);
       return res.status(503).json({
         error: 'Database service unavailable. Verify PostgreSQL connection settings.',
-        details: err instanceof Error ? err.message : String(err),
+        ...(process.env.NODE_ENV === 'production'
+          ? {}
+          : { details: err instanceof Error ? err.message : String(err) }),
       });
     }
   });
+
+  // Authenticated, idempotent outbox cron endpoint for Vercel Serverless (replaces setInterval polling)
+  const handleOutboxCron = async (req: AuthedRequest, res: Response, _next: NextFunction) => {
+    const cronSecret = (process.env.CRON_SECRET || '').trim();
+    const authHeader = String(req.headers.authorization || '');
+    if (cronSecret && authHeader.startsWith('Bearer ')) {
+      const providedBuf = Buffer.from(authHeader.slice('Bearer '.length).trim(), 'utf8');
+      const expectedBuf = Buffer.from(cronSecret, 'utf8');
+      if (
+        providedBuf.length === expectedBuf.length &&
+        crypto.timingSafeEqual(providedBuf, expectedBuf)
+      ) {
+        try {
+          const result = await processOutboxBatchOnce();
+          return res.json({ status: 'ok', ...result });
+        } catch (err) {
+          console.error('Cron outbox dispatch error:', err);
+          return res.status(500).json({ error: 'Outbox cron processing failed.' });
+        }
+      }
+      return res.status(401).json({ error: 'Unauthorized: Invalid cron secret.' });
+    }
+
+    return requireAuth(req, res, () =>
+      requireRole('PLATFORM_ADMIN')(req, res, async () => {
+        try {
+          const result = await processOutboxBatchOnce();
+          return res.json({ status: 'ok', ...result });
+        } catch (err) {
+          console.error('Cron outbox dispatch error:', err);
+          return res.status(500).json({ error: 'Outbox cron processing failed.' });
+        }
+      })
+    );
+  };
+  app.get('/api/v1/cron/outbox', handleOutboxCron);
+  app.post('/api/v1/cron/outbox', handleOutboxCron);
 
   // Mount Modular Monolith /api/v1 domain routers (in-process)
   app.use('/api/v1', authAndBusinessRouter);
   app.use('/api/v1', cashbookAndPlansRouter);
   app.use('/api/v1', loansAndPaymentsRouter);
-  app.use('/api/v1', consentLenderAdminRouter);
+  app.use('/api/v1/consents', consentRouter);
+  app.use('/api/v1/lender', lenderRouter);
+  app.use('/api/v1/admin', adminRouter);
 
   // Unknown API routes return clean JSON 404
   app.use('/api', (_req, res) => {

@@ -9,6 +9,12 @@
       "includeFiles": "{api/_server.mjs,node_modules/@electric-sql/pglite/dist/**}"
     }
   },
+  "crons": [
+    {
+      "path": "/api/v1/cron/outbox",
+      "schedule": "0 2 * * *"
+    }
+  ],
   "rewrites": [
     {
       "source": "/api/(.*)",

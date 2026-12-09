@@ -15,7 +15,6 @@ import {
   repaymentSchedules,
   auditLogs,
   outboxEvents,
-  vendors,
 } from '../../db/schema.ts';
 import {
   requireAuth,

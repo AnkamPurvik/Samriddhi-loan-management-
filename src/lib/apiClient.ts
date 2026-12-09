@@ -4,6 +4,7 @@
  */
 
 let memoryAccessToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
 
 export function setApiAccessToken(token: string | null) {
   memoryAccessToken = token;
@@ -11,6 +12,10 @@ export function setApiAccessToken(token: string | null) {
 
 export function getApiAccessToken(): string | null {
   return memoryAccessToken;
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  unauthorizedHandler = handler;
 }
 
 export class ApiError extends Error {
@@ -29,6 +34,7 @@ export async function apiRequest<T>(
     method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
     body?: unknown;
     tokenOverride?: string;
+    signal?: AbortSignal;
   }
 ): Promise<T> {
   const headers: Record<string, string> = {
@@ -46,9 +52,14 @@ export async function apiRequest<T>(
       method: options?.method || 'GET',
       headers,
       credentials: 'include',
+      cache: 'no-store',
+      signal: options?.signal,
       body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
     });
   } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
     if (err instanceof TypeError || (typeof navigator !== 'undefined' && !navigator.onLine)) {
       throw new ApiError(
         'You appear to be offline. Showing saved workspace data until your connection returns.',
@@ -59,12 +70,35 @@ export async function apiRequest<T>(
     throw err;
   }
 
-  const data = await res.json().catch(() => ({}));
+  let data: unknown = {};
+  const contentType = res.headers?.get('content-type') || '';
+  if (!contentType || contentType.includes('application/json')) {
+    data = await res.json().catch(() => ({}));
+  } else {
+    const text = await res.text().catch(() => '');
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { error: text || `Request failed (${res.status})` };
+    }
+  }
+
   if (!res.ok) {
+    if (
+      res.status === 401 &&
+      unauthorizedHandler &&
+      !path.startsWith('/auth/')
+    ) {
+      unauthorizedHandler();
+    }
+    const errObj = (data && typeof data === 'object' ? data : {}) as {
+      error?: string;
+      code?: string;
+    };
     throw new ApiError(
-      (data as { error?: string }).error || `Request failed (${res.status})`,
+      errObj.error || `Request failed (${res.status})`,
       res.status,
-      (data as { code?: string }).code
+      errObj.code
     );
   }
   return data as T;

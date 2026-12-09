@@ -3,7 +3,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { configureApiRoutes } from './src/server/app.ts';
-import { startOutboxWorker } from './src/server/worker/outboxWorker.ts';
 
 dotenv.config();
 
@@ -65,8 +64,6 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
-
-  startOutboxWorker(8000);
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Samriddhi Modular Monolith listening on http://0.0.0.0:${PORT}`);

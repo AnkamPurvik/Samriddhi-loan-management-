@@ -185,8 +185,8 @@ export const PlatformAuthOnboarding: React.FC<PlatformAuthOnboardingProps> = ({ 
       setCredMode('login');
     }
     if (initialMode === 'onboarding' && user) {
-      if (user.fullName && user.fullName !== 'New Vendor' && !fullName) {
-        setFullName(user.fullName);
+      if (user.fullName && user.fullName !== 'New Vendor') {
+        setFullName((prev) => prev || user.fullName);
       }
       setStep(businesses.length > 0 ? 4 : 2);
     }

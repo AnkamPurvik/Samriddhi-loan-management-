@@ -33,6 +33,20 @@ import {
 export const WS_SYNC_HEADER = 'x-samriddhi-ws-sync';
 const MAX_SYNC_PACKET_LEN = 12_288;
 
+export function isEphemeralSyncEnabled(): boolean {
+  const diag = getDatabaseDiagnostics();
+  if (!diag.isEphemeralFallback || diag.hostConfigured) {
+    return false;
+  }
+  if (process.env.DISABLE_EPHEMERAL_WORKSPACE === 'true') {
+    return false;
+  }
+  if (process.env.VERCEL_ENV === 'production' && process.env.ALLOW_EPHEMERAL_IN_PROD !== 'true') {
+    return false;
+  }
+  return true;
+}
+
 // Tracks the latest synced revision applied in THIS serverless container per businessId.
 const appliedBusinessRevs = new Map<string, string>();
 
@@ -105,7 +119,7 @@ export async function buildEphemeralWorkspaceSync(
   userId: string,
   businessId: string
 ): Promise<EphemeralSyncEnvelope | null> {
-  if (!getDatabaseDiagnostics().isEphemeralFallback || !userId || !businessId) {
+  if (!isEphemeralSyncEnabled() || !userId || !businessId) {
     return null;
   }
 
@@ -308,7 +322,7 @@ export async function hydrateEphemeralWorkspaceFromHeader(
   rawHeader: string | undefined,
   authUserId: string
 ): Promise<void> {
-  if (!getDatabaseDiagnostics().isEphemeralFallback || !rawHeader) {
+  if (!isEphemeralSyncEnabled() || !rawHeader) {
     return;
   }
 

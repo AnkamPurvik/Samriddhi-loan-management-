@@ -1,0 +1,13 @@
+{
+  "firestore": [
+    {
+      "database": "ai-studio-samriddhimicrolo-8f7cdaaa-1b1f-4520-899a-e1706c4ba339",
+      "rules": "firestore.rules"
+    }
+  ],
+  "emulators": {
+    "firestore": {
+      "port": 8080
+    }
+  }
+}

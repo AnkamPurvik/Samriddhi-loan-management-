@@ -50,7 +50,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       res.end(
         JSON.stringify({
           error: 'Serverless function invocation failed.',
-          details: err instanceof Error ? err.message : String(err),
+          ...(process.env.NODE_ENV === 'production'
+            ? {}
+            : { details: err instanceof Error ? err.message : String(err) }),
         })
       );
     }

@@ -12,19 +12,12 @@ export type AppDatabase = NodePgDatabase<typeof schema>;
 export type DatabaseMode = 'external_url' | 'cloud_sql' | 'pglite_local' | 'pglite_vercel_ephemeral';
 
 declare global {
-  // eslint-disable-next-line no-var
   var _postgresPool: pg.Pool | undefined;
-  // eslint-disable-next-line no-var
   var _pgliteClient: unknown | undefined;
-  // eslint-disable-next-line no-var
   var _samriddhiDbInstance: AppDatabase | undefined;
-  // eslint-disable-next-line no-var
   var _samriddhiDbMode: DatabaseMode | undefined;
-  // eslint-disable-next-line no-var
   var _samriddhiDbReadyPromise: Promise<void> | undefined;
-  // eslint-disable-next-line no-var
   var _samriddhiSchemaReady: boolean | undefined;
-  // eslint-disable-next-line no-var
   var _samriddhiDbError: string | undefined;
 }
 
@@ -224,6 +217,24 @@ export const getDatabaseDiagnostics = () => {
     lastError: global._samriddhiDbError || null,
   };
 };
+
+/**
+ * Executes a callback inside a database transaction bound to transaction-local PostgreSQL RLS
+ * settings (`set_config(..., true)` / `SET LOCAL`). Never sets session-level GUCs on pooled
+ * pg clients, preventing cross-request tenant leakage.
+ */
+export async function withRlsTransaction<T>(
+  context: { userId: string; role: string },
+  fn: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<T>
+): Promise<T> {
+  await ensureDatabaseReady();
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`SELECT set_config('app.current_user_id', ${context.userId}, true), set_config('app.current_user_role', ${context.role}, true)`
+    );
+    return fn(tx);
+  });
+}
 
 export const checkDbHealth = async (): Promise<{
   ok: boolean;

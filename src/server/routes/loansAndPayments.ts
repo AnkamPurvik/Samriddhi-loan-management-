@@ -497,11 +497,13 @@ loansAndPaymentsRouter.post(
 );
 
 // 6. Short-Lived Signed URL Minting & Verified Download
+const UUID_HEX_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 loansAndPaymentsRouter.get('/vault/signed-url', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const documentId = String(req.query.documentId || '');
-    if (!documentId) {
-      return res.status(400).json({ error: 'documentId query parameter is required.' });
+    if (!UUID_HEX_RE.test(documentId)) {
+      return res.status(400).json({ error: 'Valid documentId UUID query parameter is required.' });
     }
 
     const [docRow] = await db

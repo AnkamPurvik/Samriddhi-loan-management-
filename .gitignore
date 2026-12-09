@@ -1,9 +1,12 @@
 node_modules/
 build/
 dist/
+dev-dist/
 coverage/
 .local-pgdata/
 .private-vault/
+.aistudio/
+api/_server.mjs
 .DS_Store
 *.log
 .env*
