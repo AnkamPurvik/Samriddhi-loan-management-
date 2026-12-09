@@ -579,6 +579,7 @@ var init_bootstrap = __esm({
       `CREATE INDEX IF NOT EXISTS "idx_payments_loan" ON "payments" USING btree ("loan_id")`,
       `CREATE INDEX IF NOT EXISTS "idx_payments_status" ON "payments" USING btree ("status")`,
       `CREATE INDEX IF NOT EXISTS "idx_payments_reference" ON "payments" USING btree ("reference_number")`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS "uq_payments_provider_callback_partial" ON "payments" USING btree ("provider_callback_id") WHERE "provider_callback_id" IS NOT NULL`,
       `CREATE INDEX IF NOT EXISTS "idx_receivables_business" ON "receivables" USING btree ("business_id")`,
       `CREATE INDEX IF NOT EXISTS "idx_recommendations_business" ON "recommendations" USING btree ("business_id")`,
       `CREATE INDEX IF NOT EXISTS "idx_repayment_schedules_loan" ON "repayment_schedules" USING btree ("loan_id")`,
@@ -2733,7 +2734,12 @@ var init_outboxWorker = __esm({
 });
 
 // src/server/services/seedService.ts
+import crypto4 from "node:crypto";
 import { eq as eq4 } from "drizzle-orm";
+function demoUuid(key) {
+  const hex = crypto4.createHash("sha256").update(`samriddhi-demo:${key}`).digest("hex").slice(0, 12);
+  return `${DEMO_UUID_PREFIX}${hex}`;
+}
 function daysAgo(days) {
   return new Date(Date.now() - days * 24 * 60 * 60 * 1e3).toISOString().slice(0, 10);
 }
@@ -2832,6 +2838,7 @@ async function seedDemoDataInternal() {
   });
   const [prodMicro, prodEquip] = await db.insert(loanProducts).values([
     {
+      id: demoUuid("prod-micro"),
       institutionId: inst.id,
       name: "Pragati Working Capital Microloan",
       loanStructure: "MICROLOAN",
@@ -2844,6 +2851,7 @@ async function seedDemoDataInternal() {
       isActive: true
     },
     {
+      id: demoUuid("prod-equip"),
       institutionId: inst.id,
       name: "Kaushal Equipment & Loom Term Loan",
       loanStructure: "TERM_LOAN",
@@ -2902,12 +2910,14 @@ async function seedDemoDataInternal() {
   ]);
   const [dsManual, dsClose] = await db.insert(dataSources).values([
     {
+      id: demoUuid("ds-manual"),
       businessId: bizMain.id,
       sourceType: "MANUAL_ENTRY",
       label: "Vendor Cashbook Entry",
       verifiedStatus: "SELF_DECLARED"
     },
     {
+      id: demoUuid("ds-close"),
       businessId: bizMain.id,
       sourceType: "DAILY_CLOSE",
       label: "End-of-Day Physical Cash Count",
@@ -2933,7 +2943,8 @@ async function seedDemoDataInternal() {
     { d: 0, type: "BUSINESS_EXPENSE", mode: "CASH", cat: "Equipment Maintenance", desc: "Sewing machine needle & oil service", amt: 280, prov: "MANUAL", hh: false }
   ];
   await db.insert(transactions).values(
-    seededTxs.map((t) => ({
+    seededTxs.map((t, idx) => ({
+      id: demoUuid(`tx-main-${idx}`),
       businessId: bizMain.id,
       vendorId: vendor.id,
       dataSourceId: t.prov === "DAILY_CLOSE" ? dsClose.id : dsManual.id,
@@ -2951,6 +2962,7 @@ async function seedDemoDataInternal() {
   );
   await db.insert(transactions).values([
     {
+      id: demoUuid("tx-wholesale-0"),
       businessId: bizWholesale.id,
       vendorId: vendor.id,
       entryDate: daysAgo(3),
@@ -2965,6 +2977,7 @@ async function seedDemoDataInternal() {
       isDemo: true
     },
     {
+      id: demoUuid("tx-wholesale-1"),
       businessId: bizWholesale.id,
       vendorId: vendor.id,
       entryDate: daysAgo(1),
@@ -2981,6 +2994,7 @@ async function seedDemoDataInternal() {
   ]);
   await db.insert(receivables).values([
     {
+      id: demoUuid("rec-0"),
       businessId: bizMain.id,
       customerName: "Meenakshi Boutique",
       invoiceRef: "INV-2026-104",
@@ -2989,6 +3003,7 @@ async function seedDemoDataInternal() {
       status: "PENDING"
     },
     {
+      id: demoUuid("rec-1"),
       businessId: bizMain.id,
       customerName: "Jaipur Craft Collective",
       invoiceRef: "INV-2026-098",
@@ -2999,6 +3014,7 @@ async function seedDemoDataInternal() {
   ]);
   await db.insert(supplierPayables).values([
     {
+      id: demoUuid("pay-0"),
       businessId: bizMain.id,
       supplierName: "Shree Ganesh Textile Mills",
       categoryName: "Stock/Raw Materials",
@@ -3008,6 +3024,7 @@ async function seedDemoDataInternal() {
       status: "OPEN"
     },
     {
+      id: demoUuid("pay-1"),
       businessId: bizMain.id,
       supplierName: "Assistant Tailor Weekly Wages",
       categoryName: "Recurring Wages",
@@ -3018,6 +3035,7 @@ async function seedDemoDataInternal() {
     }
   ]);
   await db.insert(dailyCloses).values({
+    id: demoUuid("close-0"),
     businessId: bizMain.id,
     closeDate: daysAgo(1),
     expectedCashPaise: rupeesToPaise(8150),
@@ -3026,6 +3044,7 @@ async function seedDemoDataInternal() {
     notes: "Minor \u20B950 petty tea & change rounding variance."
   });
   const [plan] = await db.insert(cashPlans).values({
+    id: demoUuid("plan-0"),
     businessId: bizMain.id,
     title: "30-Day Festive Season Cash Plan",
     startDate: daysAgo(0),
@@ -3095,6 +3114,7 @@ async function seedDemoDataInternal() {
     startDate: daysAgo(65)
   });
   const [loan1] = await db.insert(loans).values({
+    id: demoUuid("loan-1"),
     loanCode: "LN-SK-2026-01",
     vendorId: vendor.id,
     businessId: bizMain.id,
@@ -3117,6 +3137,7 @@ async function seedDemoDataInternal() {
     isDemo: true
   }).returning();
   const [termsV1] = await db.insert(loanTermsVersions).values({
+    id: demoUuid("loan-1-terms-v1"),
     loanId: loan1.id,
     versionNumber: 1,
     termsSnapshot,
@@ -3129,6 +3150,7 @@ async function seedDemoDataInternal() {
     verifiedStatus: "VERIFIED"
   });
   await db.insert(transactions).values({
+    id: demoUuid("tx-disbursal-1"),
     businessId: bizMain.id,
     vendorId: vendor.id,
     entryDate: daysAgo(65),
@@ -3147,6 +3169,7 @@ async function seedDemoDataInternal() {
     schedule.map((s, idx) => {
       const dueDate = idx === 0 ? daysAgo(35) : idx === 1 ? daysAgo(5) : idx === 2 ? daysFromNow(6) : daysFromNow(6 + (idx - 2) * 30);
       return {
+        id: demoUuid(`loan-1-sched-${s.installmentNumber}`),
         loanId: loan1.id,
         termsVersionId: termsV1.id,
         installmentNumber: s.installmentNumber,
@@ -3165,6 +3188,7 @@ async function seedDemoDataInternal() {
     })
   ).returning();
   const [p1] = await db.insert(payments).values({
+    id: demoUuid("loan-1-pmt-1"),
     loanId: loan1.id,
     scheduleId: insertedSchedules[0].id,
     vendorId: vendor.id,
@@ -3188,6 +3212,7 @@ async function seedDemoDataInternal() {
     allocatedTotalPaise: insertedSchedules[0].totalDuePaise
   });
   await db.insert(payments).values({
+    id: demoUuid("loan-1-pmt-2"),
     loanId: loan1.id,
     scheduleId: insertedSchedules[1].id,
     vendorId: vendor.id,
@@ -3200,6 +3225,7 @@ async function seedDemoDataInternal() {
     reconciliationNote: "Provider callback reported \u20B9250 less than vendor entry with mismatched UTR suffix. Requires Officer reconciliation."
   });
   await db.insert(payments).values({
+    id: demoUuid("loan-1-pmt-3"),
     loanId: loan1.id,
     scheduleId: insertedSchedules[2].id,
     vendorId: vendor.id,
@@ -3211,6 +3237,7 @@ async function seedDemoDataInternal() {
     reconciliationNote: "Vendor self-entry awaiting signed provider confirmation."
   });
   const [app1] = await db.insert(loanApplications).values({
+    id: demoUuid("app-1"),
     applicationCode: "APP-2026-409",
     vendorId: vendor.id,
     businessId: bizMain.id,
@@ -3947,7 +3974,7 @@ Application: ${spec.application.code}
     await recomputeBusinessIntelligence(biz.id, { emitAlerts: false });
   }
 }
-var DEMO_ENTITY_IDS, DEMO_MOBILES, DEFAULT_CATEGORIES, activeDemoSeedPromise;
+var DEMO_ENTITY_IDS, DEMO_UUID_PREFIX, DEMO_MOBILES, DEFAULT_CATEGORIES, activeDemoSeedPromise;
 var init_seedService = __esm({
   "src/server/services/seedService.ts"() {
     init_db();
@@ -3964,6 +3991,7 @@ var init_seedService = __esm({
       BIZ_MAIN: "44444444-4444-4444-8444-444444444401",
       BIZ_SECOND: "44444444-4444-4444-8444-444444444402"
     };
+    DEMO_UUID_PREFIX = "dddddddd-dddd-4ddd-8ddd-";
     DEMO_MOBILES = {
       VENDOR: "+91 98201 44510",
       LENDER: "+91 98201 77820",
@@ -3992,11 +4020,11 @@ var init_seedService = __esm({
 });
 
 // src/server/services/ephemeralBridge.ts
-import crypto4 from "node:crypto";
+import crypto5 from "node:crypto";
 import { eq as eq5, inArray as inArray2 } from "drizzle-orm";
 async function signPayload(payloadB64) {
   const secret = await getSigningSecret("session");
-  return crypto4.createHmac("sha256", secret).update(`ephemeral:${payloadB64}`).digest("base64url");
+  return crypto5.createHmac("sha256", secret).update(`ephemeral:${payloadB64}`).digest("base64url");
 }
 async function readSnapshotsFromCookie(req) {
   if (!getDatabaseDiagnostics().isEphemeralFallback) {
@@ -4011,7 +4039,7 @@ async function readSnapshotsFromCookie(req) {
   try {
     const sigBuf = Buffer.from(sig);
     const expBuf = Buffer.from(expectedSig);
-    if (sigBuf.length !== expBuf.length || !crypto4.timingSafeEqual(sigBuf, expBuf)) {
+    if (sigBuf.length !== expBuf.length || !crypto5.timingSafeEqual(sigBuf, expBuf)) {
       return [];
     }
     const decoded = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
@@ -4170,7 +4198,7 @@ var init_ephemeralBridge = __esm({
 });
 
 // src/server/services/sessionAuth.ts
-import crypto5 from "node:crypto";
+import crypto6 from "node:crypto";
 import { eq as eq6, and as and2 } from "drizzle-orm";
 function extractRequestToken(req) {
   const authHeader = req.headers.authorization;
@@ -4214,7 +4242,7 @@ async function issueSessionToken(userId, role) {
   const signingKey = await getSigningSecret("session");
   const exp = Math.floor(Date.now() / 1e3) + 60 * 60 * 12;
   const payloadB64 = Buffer.from(JSON.stringify({ sub: userId, role, exp })).toString("base64url");
-  const sig = crypto5.createHmac("sha256", signingKey).update(payloadB64).digest("base64url");
+  const sig = crypto6.createHmac("sha256", signingKey).update(payloadB64).digest("base64url");
   return `samriddhi.${payloadB64}.${sig}`;
 }
 async function verifySessionToken(token) {
@@ -4222,11 +4250,11 @@ async function verifySessionToken(token) {
   if (parts.length !== 3 || parts[0] !== "samriddhi") return null;
   const [, payloadB64, sig] = parts;
   const signingKey = await getSigningSecret("session");
-  const expectedSig = crypto5.createHmac("sha256", signingKey).update(payloadB64).digest("base64url");
+  const expectedSig = crypto6.createHmac("sha256", signingKey).update(payloadB64).digest("base64url");
   try {
     const sigBuf = Buffer.from(sig);
     const expBuf = Buffer.from(expectedSig);
-    if (sigBuf.length !== expBuf.length || !crypto5.timingSafeEqual(sigBuf, expBuf)) {
+    if (sigBuf.length !== expBuf.length || !crypto6.timingSafeEqual(sigBuf, expBuf)) {
       return null;
     }
     const decoded = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
@@ -4240,7 +4268,7 @@ async function verifySessionToken(token) {
 }
 async function hashOtpCode(mobile, code) {
   const signingKey = await getSigningSecret("session");
-  return crypto5.createHmac("sha256", signingKey).update(`${mobile}:${code}`).digest("hex");
+  return crypto6.createHmac("sha256", signingKey).update(`${mobile}:${code}`).digest("hex");
 }
 async function resolveUserWithEphemeralFallback(req, lookup) {
   const rows = lookup.userId ? await db.select().from(users).where(eq6(users.id, lookup.userId)).limit(1) : lookup.firebaseUid ? await db.select().from(users).where(eq6(users.firebaseUid, lookup.firebaseUid)).limit(1) : [];
@@ -4362,7 +4390,7 @@ var init_sessionAuth = __esm({
 });
 
 // src/server/services/adminAccess.ts
-import crypto6 from "node:crypto";
+import crypto7 from "node:crypto";
 import { and as and3, eq as eq7 } from "drizzle-orm";
 function normalizeAdminEmail(email) {
   return String(email || "").trim().toLowerCase();
@@ -4404,7 +4432,7 @@ function verifyAdminAccessKey(providedKey) {
   if (providedBuf.length !== configuredBuf.length) {
     return false;
   }
-  return crypto6.timingSafeEqual(providedBuf, configuredBuf);
+  return crypto7.timingSafeEqual(providedBuf, configuredBuf);
 }
 var init_adminAccess = __esm({
   "src/server/services/adminAccess.ts"() {
@@ -4417,7 +4445,7 @@ var init_adminAccess = __esm({
 import express from "express";
 import { z } from "zod";
 import { eq as eq8, desc as desc2, and as and4, inArray as inArray3, or } from "drizzle-orm";
-import crypto7 from "crypto";
+import crypto8 from "crypto";
 async function issueAuthenticatedSessionResponse(req, res, userId, role, statusCode = 200) {
   const token = await issueSessionToken(userId, role);
   setSessionCookie(req, res, token);
@@ -4492,7 +4520,7 @@ var init_authAndBusiness = __esm({
         }
         const canonicalMobile = normalizeMobileNumber(parsed.data.mobile);
         const lookupList = buildMobileLookupCandidates(parsed.data.mobile);
-        const otpCode = String(crypto7.randomInt(1e5, 999999));
+        const otpCode = String(crypto8.randomInt(1e5, 999999));
         const codeHash = await hashOtpCode(canonicalMobile, otpCode);
         const expiresAt = new Date(Date.now() + 10 * 60 * 1e3);
         await db.insert(otpVerifications).values({
@@ -5034,7 +5062,7 @@ var init_authAndBusiness = __esm({
           userId: uid,
           onboardingStatus: "PENDING",
           householdTrackingOptIn: false,
-          badgeCode: `VND-${crypto7.randomInt(100, 999)}`
+          badgeCode: `VND-${crypto8.randomInt(100, 999)}`
         }).returning();
         await syncEphemeralAccountCookie(req, res, uid);
         return res.status(201).json({ vendor: created });
@@ -5056,7 +5084,7 @@ var init_authAndBusiness = __esm({
             userId: uid,
             onboardingStatus: "PENDING",
             householdTrackingOptIn: false,
-            badgeCode: `VND-${crypto7.randomInt(100, 999)}`
+            badgeCode: `VND-${crypto8.randomInt(100, 999)}`
           }).returning();
         }
         const createdBiz = await db.transaction(async (tx) => {
@@ -6103,8 +6131,8 @@ var init_cashbookAndPlans = __esm({
 // src/server/routes/loansAndPayments.ts
 import express3 from "express";
 import { z as z3 } from "zod";
-import { eq as eq10, desc as desc4, asc as asc3, and as and6, inArray as inArray5 } from "drizzle-orm";
-import crypto8 from "crypto";
+import { eq as eq10, desc as desc4, asc as asc3, and as and6, inArray as inArray5, ne } from "drizzle-orm";
+import crypto9 from "crypto";
 var Router3, loansAndPaymentsRouter, addExistingLoanSchema, createApplicationSchema, uploadDocSchema, reportPaymentSchema, providerCallbackSchema;
 var init_loansAndPayments = __esm({
   "src/server/routes/loansAndPayments.ts"() {
@@ -6226,7 +6254,7 @@ var init_loansAndPayments = __esm({
           frequency: input.frequency,
           startDate: input.disbursedDate
         });
-        const loanCode = `LN-EXT-${crypto8.randomInt(1e3, 9999)}`;
+        const loanCode = `LN-EXT-${crypto9.randomInt(1e3, 9999)}`;
         const createdLoan = await db.transaction(async (tx) => {
           const [loan] = await tx.insert(loans).values({
             loanCode,
@@ -6361,7 +6389,7 @@ var init_loansAndPayments = __esm({
         const [biz] = await db.select().from(businesses).where(eq10(businesses.id, input.businessId)).limit(1);
         if (!biz) return res.status(404).json({ error: "Business not found." });
         const initialStatus = input.submitImmediately ? "SUBMITTED" : "DRAFT";
-        const appCode = `APP-2026-${crypto8.randomInt(100, 999)}`;
+        const appCode = `APP-2026-${crypto9.randomInt(100, 999)}`;
         const created = await db.transaction(async (tx) => {
           const [app] = await tx.insert(loanApplications).values({
             applicationCode: appCode,
@@ -6531,12 +6559,53 @@ var init_loansAndPayments = __esm({
           return res.status(403).json({ error: "Forbidden" });
         }
         if (input.idempotencyKey) {
-          const existing = await db.select().from(payments).where(eq10(payments.idempotencyKey, input.idempotencyKey)).limit(1);
+          const existing = await db.select().from(payments).where(
+            and6(
+              eq10(payments.idempotencyKey, input.idempotencyKey),
+              eq10(payments.loanId, loan.id),
+              eq10(payments.vendorId, loan.vendorId)
+            )
+          ).limit(1);
           if (existing.length > 0) {
             return res.status(200).json({ payment: existing[0], deduplicated: true });
           }
         }
+        if (input.scheduleId) {
+          const [targetSched] = await db.select({ id: repaymentSchedules.id }).from(repaymentSchedules).where(
+            and6(
+              eq10(repaymentSchedules.id, input.scheduleId),
+              eq10(repaymentSchedules.loanId, loan.id)
+            )
+          ).limit(1);
+          if (!targetSched) {
+            return res.status(400).json({ error: "Selected schedule installment does not belong to this loan." });
+          }
+        }
+        const dupRef = await db.select({ id: payments.id }).from(payments).where(
+          and6(
+            eq10(payments.loanId, loan.id),
+            eq10(payments.referenceNumber, input.referenceNumber),
+            ne(payments.status, "REVERSED")
+          )
+        ).limit(1);
+        if (dupRef.length > 0) {
+          return res.status(409).json({
+            error: `Reference "${input.referenceNumber}" is already reported on this loan.`
+          });
+        }
         const amountPaise = rupeesToPaise(input.amountRupees);
+        const loanScheds = await db.select({
+          totalDuePaise: repaymentSchedules.totalDuePaise,
+          paidTotalPaise: repaymentSchedules.paidTotalPaise,
+          status: repaymentSchedules.status
+        }).from(repaymentSchedules).where(eq10(repaymentSchedules.loanId, loan.id));
+        const schedRemainingPaise = loanScheds.filter((s) => s.status !== "CONFIRMED").reduce((sum, s) => sum + Math.max(0, s.totalDuePaise - s.paidTotalPaise), 0);
+        const maxPayablePaise = loanScheds.length > 0 ? schedRemainingPaise : loan.outstandingPrincipalPaise;
+        if (amountPaise > maxPayablePaise) {
+          return res.status(400).json({
+            error: `Payment amount (${formatPaiseINR(amountPaise)}) exceeds remaining loan balance (${formatPaiseINR(maxPayablePaise)}).`
+          });
+        }
         const createdPayment = await db.transaction(async (tx) => {
           const [pmt] = await tx.insert(payments).values({
             loanId: loan.id,
@@ -6616,35 +6685,62 @@ var init_loansAndPayments = __esm({
             return res.status(400).json({ error: "Invalid provider callback payload." });
           }
           const input = parsed.data;
-          const existingCallback = await db.select().from(payments).where(eq10(payments.providerCallbackId, input.providerCallbackId)).limit(1);
-          const [payment] = await db.select().from(payments).where(eq10(payments.id, input.paymentId)).limit(1);
-          if (!payment) return res.status(404).json({ error: "Payment not found." });
-          const [loan] = await db.select().from(loans).where(eq10(loans.id, payment.loanId)).limit(1);
-          if (!loan) return res.status(404).json({ error: "Loan not found." });
-          const schedules = await db.select().from(repaymentSchedules).where(eq10(repaymentSchedules.loanId, loan.id)).orderBy(asc3(repaymentSchedules.installmentNumber));
-          const openSchedules = schedules.filter((s) => s.status !== "CONFIRMED").map((s) => ({
-            id: s.id,
-            installmentNumber: s.installmentNumber,
-            dueDate: s.dueDate,
-            feesRemainingPaise: Math.max(0, s.feesDuePaise - s.paidFeesPaise),
-            interestRemainingPaise: Math.max(0, s.interestDuePaise - s.paidInterestPaise),
-            principalRemainingPaise: Math.max(0, s.principalDuePaise - s.paidPrincipalPaise)
-          }));
-          const match = evaluatePaymentMatch({
-            existingCallbackIds: existingCallback.map((c) => c.providerCallbackId || ""),
-            providerCallbackId: input.providerCallbackId,
-            reportedReference: payment.referenceNumber,
-            providerReference: input.providerReference,
-            reportedAmountPaise: payment.amountPaise,
-            confirmedAmountPaise: rupeesToPaise(input.confirmedAmountRupees),
-            openSchedules,
-            allowMultiInstallmentAllocation: true
-          });
-          if (match.outcome === "DUPLICATE_IGNORED") {
-            return res.status(200).json({ outcome: "DUPLICATE_IGNORED", reason: match.reason, payment });
-          }
-          const [vendor] = await db.select().from(vendors).where(eq10(vendors.id, loan.vendorId)).limit(1);
-          const updated = await db.transaction(async (tx) => {
+          const instId = req.authUser.role === "PLATFORM_ADMIN" ? null : await resolveInstitutionForUser(req.authUser.id);
+          const CALLBACK_ELIGIBLE = /* @__PURE__ */ new Set(["VENDOR_REPORTED", "NEEDS_REVIEW"]);
+          const txResult = await db.transaction(async (tx) => {
+            const existingCallback = await tx.select().from(payments).where(eq10(payments.providerCallbackId, input.providerCallbackId)).limit(1);
+            const [payment] = await tx.select().from(payments).where(eq10(payments.id, input.paymentId)).for("update").limit(1);
+            if (!payment) return { errorStatus: 404, errorMsg: "Payment not found." };
+            const [loan] = await tx.select().from(loans).where(eq10(loans.id, payment.loanId)).for("update").limit(1);
+            if (!loan) return { errorStatus: 404, errorMsg: "Loan not found." };
+            if (req.authUser.role !== "PLATFORM_ADMIN" && loan.institutionId !== instId) {
+              return {
+                errorStatus: 403,
+                errorMsg: "Forbidden: Loan belongs to another institution."
+              };
+            }
+            if (existingCallback.length > 0) {
+              return {
+                earlyStatus: 200,
+                body: {
+                  outcome: "DUPLICATE_IGNORED",
+                  reason: `Provider callback ${input.providerCallbackId} was already processed (idempotent).`,
+                  payment
+                }
+              };
+            }
+            if (!CALLBACK_ELIGIBLE.has(payment.status)) {
+              return {
+                errorStatus: 409,
+                errorMsg: `Conflict: Payment in status ${payment.status} cannot accept provider callback.`
+              };
+            }
+            const schedules = await tx.select().from(repaymentSchedules).where(eq10(repaymentSchedules.loanId, loan.id)).orderBy(asc3(repaymentSchedules.installmentNumber)).for("update");
+            const openSchedules = schedules.filter((s) => s.status !== "CONFIRMED").map((s) => ({
+              id: s.id,
+              installmentNumber: s.installmentNumber,
+              dueDate: s.dueDate,
+              feesRemainingPaise: Math.max(0, s.feesDuePaise - s.paidFeesPaise),
+              interestRemainingPaise: Math.max(0, s.interestDuePaise - s.paidInterestPaise),
+              principalRemainingPaise: Math.max(0, s.principalDuePaise - s.paidPrincipalPaise)
+            }));
+            const match = evaluatePaymentMatch({
+              existingCallbackIds: existingCallback.map((c) => c.providerCallbackId || ""),
+              providerCallbackId: input.providerCallbackId,
+              reportedReference: payment.referenceNumber,
+              providerReference: input.providerReference,
+              reportedAmountPaise: payment.amountPaise,
+              confirmedAmountPaise: rupeesToPaise(input.confirmedAmountRupees),
+              openSchedules,
+              allowMultiInstallmentAllocation: true
+            });
+            if (match.outcome === "DUPLICATE_IGNORED") {
+              return {
+                earlyStatus: 200,
+                body: { outcome: "DUPLICATE_IGNORED", reason: match.reason, payment }
+              };
+            }
+            const [vendor] = await tx.select().from(vendors).where(eq10(vendors.id, loan.vendorId)).limit(1);
             const [updatedPayment] = await tx.update(payments).set({
               status: match.outcome,
               confirmedAmountPaise: rupeesToPaise(input.confirmedAmountRupees),
@@ -6724,15 +6820,24 @@ var init_loansAndPayments = __esm({
               payload: { businessId: loan.businessId, loanId: loan.id, outcome: match.outcome },
               state: "PENDING"
             });
-            return updatedPayment;
+            return {
+              institutionId: loan.institutionId,
+              body: { outcome: match.outcome, reason: match.reason, payment: updatedPayment, match }
+            };
           });
-          if (loan.institutionId) {
-            serverResponseCache.invalidateTag(`inst:${loan.institutionId}`);
+          if ("errorStatus" in txResult && txResult.errorStatus) {
+            return res.status(txResult.errorStatus).json({ error: txResult.errorMsg });
+          }
+          if ("earlyStatus" in txResult && txResult.earlyStatus) {
+            return res.status(txResult.earlyStatus).json(txResult.body);
+          }
+          if (txResult.institutionId) {
+            serverResponseCache.invalidateTag(`inst:${txResult.institutionId}`);
           } else {
             serverResponseCache.invalidateTag("lender:all");
           }
           await triggerOutboxProcessing();
-          return res.json({ outcome: match.outcome, reason: match.reason, payment: updated, match });
+          return res.json(txResult.body);
         } catch (err) {
           console.error("POST /payments/provider-callback error:", err);
           return res.status(500).json({ error: "Provider callback reconciliation failed." });
@@ -6746,7 +6851,7 @@ var init_loansAndPayments = __esm({
 import express4 from "express";
 import { z as z4 } from "zod";
 import { eq as eq11, desc as desc5, asc as asc4, and as and7, isNull, inArray as inArray6 } from "drizzle-orm";
-import crypto9 from "crypto";
+import crypto10 from "crypto";
 function invalidateInstitutionLenderCache(institutionId) {
   if (institutionId) {
     serverResponseCache.invalidateTag(`inst:${institutionId}`);
@@ -7569,7 +7674,7 @@ var init_consentLenderAdmin = __esm({
                 frequency: "MONTHLY",
                 startDate: todayStr
               });
-              const loanCode = `LN-SK-${crypto9.randomInt(1e3, 9999)}`;
+              const loanCode = `LN-SK-${crypto10.randomInt(1e3, 9999)}`;
               const [newLoan] = await tx.insert(loans).values({
                 loanCode,
                 vendorId: app.vendorId,
@@ -7851,6 +7956,31 @@ var init_consentLenderAdmin = __esm({
                 reconciledAt: /* @__PURE__ */ new Date(),
                 updatedAt: /* @__PURE__ */ new Date()
               }).where(eq11(payments.id, payment.id)).returning();
+              const [origCashTx] = await tx.select().from(transactions).where(
+                and7(
+                  eq11(transactions.referenceId, payment.id),
+                  eq11(transactions.type, "LOAN_REPAYMENT"),
+                  eq11(transactions.isReversal, false)
+                )
+              ).limit(1);
+              if (origCashTx) {
+                await tx.insert(transactions).values({
+                  businessId: origCashTx.businessId,
+                  vendorId: origCashTx.vendorId,
+                  entryDate: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+                  type: "LOAN_REPAYMENT",
+                  paymentMode: origCashTx.paymentMode,
+                  categoryName: origCashTx.categoryName,
+                  description: `Reversal of payment ${payment.referenceNumber}: ${input.officerNote}`,
+                  amountPaise: origCashTx.amountPaise,
+                  isHouseholdDraw: false,
+                  provenance: "CONFIRMED",
+                  isReversal: true,
+                  reversedTransactionId: origCashTx.id,
+                  referenceId: payment.id,
+                  status: "POSTED"
+                });
+              }
               await tx.insert(auditLogs).values({
                 actorUserId: req.authUser.id,
                 actorName: req.authUser.fullName,

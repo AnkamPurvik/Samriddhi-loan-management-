@@ -553,6 +553,7 @@ const SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS "idx_payments_loan" ON "payments" USING btree ("loan_id")`,
   `CREATE INDEX IF NOT EXISTS "idx_payments_status" ON "payments" USING btree ("status")`,
   `CREATE INDEX IF NOT EXISTS "idx_payments_reference" ON "payments" USING btree ("reference_number")`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS "uq_payments_provider_callback_partial" ON "payments" USING btree ("provider_callback_id") WHERE "provider_callback_id" IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS "idx_receivables_business" ON "receivables" USING btree ("business_id")`,
   `CREATE INDEX IF NOT EXISTS "idx_recommendations_business" ON "recommendations" USING btree ("business_id")`,
   `CREATE INDEX IF NOT EXISTS "idx_repayment_schedules_loan" ON "repayment_schedules" USING btree ("loan_id")`,

@@ -712,7 +712,203 @@ test('T3: Reconciliation resolve enforces 422 without bank credit, 409 idempoten
   const statuses = [r1.status, r2.status].sort();
   assert.deepEqual(statuses, [200, 409]);
 
+  // Verify REVERSE_EXCEPTION inserted compensating isReversal LOAN_REPAYMENT row in cashbook
+  const cashbookAfterRev = await injectExpress(app, {
+    method: 'GET',
+    url: `/api/v1/businesses/${bizId}/transactions`,
+    headers: { Authorization: `Bearer ${vendorToken}` },
+  });
+  assert.equal(cashbookAfterRev.status, 200);
+  const paymentTxs = (
+    cashbookAfterRev.json.transactions as Array<{
+      referenceId?: string | null;
+      type: string;
+      isReversal: boolean;
+      amountPaise: number;
+    }>
+  ).filter((t) => t.referenceId === pmtId && t.type === 'LOAN_REPAYMENT');
+  const netPaymentCashPaise = paymentTxs.reduce(
+    (sum, t) => sum + (t.isReversal ? -1 : 1) * t.amountPaise,
+    0
+  );
+  assert.equal(paymentTxs.length, 2, 'Original + compensating reversal row must both exist');
+  assert.equal(netPaymentCashPaise, 0, 'Net cashbook repayment must restore to 0 after reversal');
+
   // Drain any background outbox tick scheduled during resolution before PGlite cleanup
+  const { processOutboxBatchOnce } = await import('../server/worker/outboxWorker.ts');
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  await processOutboxBatchOnce().catch(() => {});
+});
+
+test('T6 & T7: Provider callback tenant/status guards and POST /payments scoping & balance guards', async () => {
+  const app = createApiApp();
+
+  const [vendorRes, lenderRes] = await Promise.all([
+    injectExpress(app, {
+      method: 'POST',
+      url: '/api/v1/auth/demo-session',
+      body: { role: 'VENDOR' },
+    }),
+    injectExpress(app, {
+      method: 'POST',
+      url: '/api/v1/auth/demo-session',
+      body: { role: 'LENDER_OFFICER' },
+    }),
+  ]);
+  assert.equal(vendorRes.status, 200);
+  assert.equal(lenderRes.status, 200);
+
+  const vendorToken = vendorRes.json.token as string;
+  const lenderToken = lenderRes.json.token as string;
+  const bizId = vendorRes.json.businesses[0].id as string;
+
+  const loansRes = await injectExpress(app, {
+    method: 'GET',
+    url: `/api/v1/businesses/${bizId}/loans`,
+    headers: { Authorization: `Bearer ${vendorToken}` },
+  });
+  const loan = loansRes.json.loans[0];
+  const openSched = loan.schedule.find((s: { status: string }) => s.status === 'SCHEDULED');
+  assert.ok(openSched);
+
+  // T7: invalid scheduleId (not belonging to loan) -> 400
+  const badSchedRes = await injectExpress(app, {
+    method: 'POST',
+    url: '/api/v1/payments',
+    headers: { Authorization: `Bearer ${vendorToken}` },
+    body: {
+      loanId: loan.id,
+      scheduleId: '99999999-9999-4999-8999-999999999999',
+      amountRupees: 1000,
+      paymentDate: new Date().toISOString().slice(0, 10),
+      paymentMode: 'UPI',
+      referenceNumber: `UTR-BADSCHED-${Date.now()}`,
+    },
+  });
+  assert.equal(badSchedRes.status, 400);
+
+  // T7: amount exceeding remaining balance -> 400
+  const overpayRes = await injectExpress(app, {
+    method: 'POST',
+    url: '/api/v1/payments',
+    headers: { Authorization: `Bearer ${vendorToken}` },
+    body: {
+      loanId: loan.id,
+      amountRupees: 999999,
+      paymentDate: new Date().toISOString().slice(0, 10),
+      paymentMode: 'UPI',
+      referenceNumber: `UTR-OVERPAY-${Date.now()}`,
+    },
+  });
+  assert.equal(overpayRes.status, 400);
+
+  // Valid payment report -> 201
+  const uniqueRef = `UTR-T6T7-${Date.now()}`;
+  const validPayRes = await injectExpress(app, {
+    method: 'POST',
+    url: '/api/v1/payments',
+    headers: { Authorization: `Bearer ${vendorToken}` },
+    body: {
+      loanId: loan.id,
+      scheduleId: openSched.id,
+      amountRupees: Math.round(openSched.totalDuePaise) / 100,
+      paymentDate: new Date().toISOString().slice(0, 10),
+      paymentMode: 'UPI',
+      referenceNumber: uniqueRef,
+      idempotencyKey: `idem-t6-${Date.now()}`,
+    },
+  });
+  assert.equal(validPayRes.status, 201);
+  const pmtId = validPayRes.json.payment.id as string;
+
+  // T7: duplicate referenceNumber on same loan -> 409
+  const dupRefRes = await injectExpress(app, {
+    method: 'POST',
+    url: '/api/v1/payments',
+    headers: { Authorization: `Bearer ${vendorToken}` },
+    body: {
+      loanId: loan.id,
+      scheduleId: openSched.id,
+      amountRupees: Math.round(openSched.totalDuePaise) / 100,
+      paymentDate: new Date().toISOString().slice(0, 10),
+      paymentMode: 'UPI',
+      referenceNumber: uniqueRef,
+      idempotencyKey: `idem-t6-dup-${Date.now()}`,
+    },
+  });
+  assert.equal(dupRefRes.status, 409);
+
+  // T6: Cross-tenant lender officer cannot dispatch callback on another institution's loan -> 403
+  const otherLenderSignup = await injectExpress(app, {
+    method: 'POST',
+    url: '/api/v1/auth/signup',
+    body: {
+      fullName: 'Other Institution Officer',
+      username: `other_lender_${Date.now()}`,
+      email: `other_lender_${Date.now()}@example.com`,
+      password: 'Password123!',
+      role: 'LENDER_OFFICER',
+    },
+  });
+  assert.equal(otherLenderSignup.status, 201);
+  const otherLenderToken = otherLenderSignup.json.token as string;
+
+  const crossTenantCb = await injectExpress(app, {
+    method: 'POST',
+    url: '/api/v1/payments/provider-callback',
+    headers: { Authorization: `Bearer ${otherLenderToken}` },
+    body: {
+      paymentId: pmtId,
+      providerCallbackId: `CB-XTEN-${Date.now()}`,
+      providerReference: uniqueRef,
+      confirmedAmountRupees: Math.round(openSched.totalDuePaise) / 100,
+    },
+  });
+  assert.equal(crossTenantCb.status, 403);
+
+  // T6: Same-institution officer callback confirms once, duplicate ignores, new callbackId returns 409
+  const cbId = `CB-OK-${Date.now()}`;
+  const okCb = await injectExpress(app, {
+    method: 'POST',
+    url: '/api/v1/payments/provider-callback',
+    headers: { Authorization: `Bearer ${lenderToken}` },
+    body: {
+      paymentId: pmtId,
+      providerCallbackId: cbId,
+      providerReference: uniqueRef,
+      confirmedAmountRupees: Math.round(openSched.totalDuePaise) / 100,
+    },
+  });
+  assert.equal(okCb.status, 200);
+  assert.equal(okCb.json.outcome, 'CONFIRMED');
+
+  const dupCb = await injectExpress(app, {
+    method: 'POST',
+    url: '/api/v1/payments/provider-callback',
+    headers: { Authorization: `Bearer ${lenderToken}` },
+    body: {
+      paymentId: pmtId,
+      providerCallbackId: cbId,
+      providerReference: uniqueRef,
+      confirmedAmountRupees: Math.round(openSched.totalDuePaise) / 100,
+    },
+  });
+  assert.equal(dupCb.status, 200);
+  assert.equal(dupCb.json.outcome, 'DUPLICATE_IGNORED');
+
+  const secondNewCb = await injectExpress(app, {
+    method: 'POST',
+    url: '/api/v1/payments/provider-callback',
+    headers: { Authorization: `Bearer ${lenderToken}` },
+    body: {
+      paymentId: pmtId,
+      providerCallbackId: `CB-SECOND-${Date.now()}`,
+      providerReference: uniqueRef,
+      confirmedAmountRupees: Math.round(openSched.totalDuePaise) / 100,
+    },
+  });
+  assert.equal(secondNewCb.status, 409);
+
   const { processOutboxBatchOnce } = await import('../server/worker/outboxWorker.ts');
   await new Promise((resolve) => setTimeout(resolve, 150));
   await processOutboxBatchOnce().catch(() => {});

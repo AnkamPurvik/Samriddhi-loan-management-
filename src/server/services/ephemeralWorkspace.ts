@@ -246,7 +246,13 @@ export async function buildEphemeralWorkspaceSync(
 }
 
 function consentsRowsFilter(consentRows: Array<typeof consents.$inferSelect>) {
-  return consentRows.filter((c) => !isSeededDemoUuid(c.id) || c.status !== 'ACTIVE');
+  const now = Date.now();
+  return consentRows.filter(
+    (c) =>
+      !isSeededDemoUuid(c.id) ||
+      c.revokedAt !== null ||
+      c.expiresAt.getTime() <= now
+  );
 }
 
 async function encodeSignedEnvelope(
@@ -561,7 +567,13 @@ export async function hydrateEphemeralWorkspaceFromHeader(
         .values(clean)
         .onConflictDoUpdate({
           target: consents.id,
-          set: { status: clean.status || 'ACTIVE' },
+          set: {
+            revokedAt: clean.revokedAt ?? null,
+            expiresAt: clean.expiresAt,
+            allowedScopes: clean.allowedScopes,
+            includeHouseholdWithdrawals: Boolean(clean.includeHouseholdWithdrawals),
+            updatedAt: new Date(),
+          },
         });
     }
   });

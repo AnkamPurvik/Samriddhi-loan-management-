@@ -13,6 +13,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
+    "test": "tsx --test \"src/**/*.test.ts\"",
     "db:push": "drizzle-kit push --config=src/db/drizzle.config.ts",
     "db:seed": "tsx src/db/seed.ts",
     "db:migrate": "npm run db:push && npm run db:seed"

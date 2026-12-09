@@ -1616,6 +1616,38 @@ consentLenderAdminRouter.post(
             .where(eq(payments.id, payment.id))
             .returning();
 
+          // Insert compensating reversal row in cashbook (immutable ledger; never delete)
+          const [origCashTx] = await tx
+            .select()
+            .from(transactions)
+            .where(
+              and(
+                eq(transactions.referenceId, payment.id),
+                eq(transactions.type, 'LOAN_REPAYMENT'),
+                eq(transactions.isReversal, false)
+              )
+            )
+            .limit(1);
+
+          if (origCashTx) {
+            await tx.insert(transactions).values({
+              businessId: origCashTx.businessId,
+              vendorId: origCashTx.vendorId,
+              entryDate: new Date().toISOString().slice(0, 10),
+              type: 'LOAN_REPAYMENT',
+              paymentMode: origCashTx.paymentMode,
+              categoryName: origCashTx.categoryName,
+              description: `Reversal of payment ${payment.referenceNumber}: ${input.officerNote}`,
+              amountPaise: origCashTx.amountPaise,
+              isHouseholdDraw: false,
+              provenance: 'CONFIRMED',
+              isReversal: true,
+              reversedTransactionId: origCashTx.id,
+              referenceId: payment.id,
+              status: 'POSTED',
+            });
+          }
+
           await tx.insert(auditLogs).values({
             actorUserId: req.authUser!.id,
             actorName: req.authUser!.fullName,

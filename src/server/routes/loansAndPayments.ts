@@ -1,7 +1,7 @@
 import express from 'express';
 const { Router } = express;
 import { z } from 'zod';
-import { eq, desc, asc, and, inArray } from 'drizzle-orm';
+import { eq, desc, asc, and, inArray, ne } from 'drizzle-orm';
 import crypto from 'crypto';
 import { db } from '../../db/index.ts';
 import {
@@ -601,14 +601,73 @@ loansAndPaymentsRouter.post('/payments', requireAuth, async (req: AuthedRequest,
       const existing = await db
         .select()
         .from(payments)
-        .where(eq(payments.idempotencyKey, input.idempotencyKey))
+        .where(
+          and(
+            eq(payments.idempotencyKey, input.idempotencyKey),
+            eq(payments.loanId, loan.id),
+            eq(payments.vendorId, loan.vendorId)
+          )
+        )
         .limit(1);
       if (existing.length > 0) {
         return res.status(200).json({ payment: existing[0], deduplicated: true });
       }
     }
 
+    if (input.scheduleId) {
+      const [targetSched] = await db
+        .select({ id: repaymentSchedules.id })
+        .from(repaymentSchedules)
+        .where(
+          and(
+            eq(repaymentSchedules.id, input.scheduleId),
+            eq(repaymentSchedules.loanId, loan.id)
+          )
+        )
+        .limit(1);
+      if (!targetSched) {
+        return res.status(400).json({ error: 'Selected schedule installment does not belong to this loan.' });
+      }
+    }
+
+    const dupRef = await db
+      .select({ id: payments.id })
+      .from(payments)
+      .where(
+        and(
+          eq(payments.loanId, loan.id),
+          eq(payments.referenceNumber, input.referenceNumber),
+          ne(payments.status, 'REVERSED')
+        )
+      )
+      .limit(1);
+    if (dupRef.length > 0) {
+      return res.status(409).json({
+        error: `Reference "${input.referenceNumber}" is already reported on this loan.`,
+      });
+    }
+
     const amountPaise = rupeesToPaise(input.amountRupees);
+    const loanScheds = await db
+      .select({
+        totalDuePaise: repaymentSchedules.totalDuePaise,
+        paidTotalPaise: repaymentSchedules.paidTotalPaise,
+        status: repaymentSchedules.status,
+      })
+      .from(repaymentSchedules)
+      .where(eq(repaymentSchedules.loanId, loan.id));
+
+    const schedRemainingPaise = loanScheds
+      .filter((s) => s.status !== 'CONFIRMED')
+      .reduce((sum, s) => sum + Math.max(0, s.totalDuePaise - s.paidTotalPaise), 0);
+    const maxPayablePaise =
+      loanScheds.length > 0 ? schedRemainingPaise : loan.outstandingPrincipalPaise;
+
+    if (amountPaise > maxPayablePaise) {
+      return res.status(400).json({
+        error: `Payment amount (${formatPaiseINR(amountPaise)}) exceeds remaining loan balance (${formatPaiseINR(maxPayablePaise)}).`,
+      });
+    }
 
     const createdPayment = await db.transaction(async (tx) => {
       const [pmt] = await tx
@@ -714,63 +773,103 @@ loansAndPaymentsRouter.post(
       }
       const input = parsed.data;
 
-      // Check idempotency across ALL payments on providerCallbackId
-      const existingCallback = await db
-        .select()
-        .from(payments)
-        .where(eq(payments.providerCallbackId, input.providerCallbackId))
-        .limit(1);
+      const instId =
+        req.authUser!.role === 'PLATFORM_ADMIN'
+          ? null
+          : await resolveInstitutionForUser(req.authUser!.id);
 
-      const [payment] = await db
-        .select()
-        .from(payments)
-        .where(eq(payments.id, input.paymentId))
-        .limit(1);
-      if (!payment) return res.status(404).json({ error: 'Payment not found.' });
+      const CALLBACK_ELIGIBLE = new Set(['VENDOR_REPORTED', 'NEEDS_REVIEW']);
 
-      const [loan] = await db.select().from(loans).where(eq(loans.id, payment.loanId)).limit(1);
-      if (!loan) return res.status(404).json({ error: 'Loan not found.' });
+      const txResult = await db.transaction(async (tx) => {
+        const existingCallback = await tx
+          .select()
+          .from(payments)
+          .where(eq(payments.providerCallbackId, input.providerCallbackId))
+          .limit(1);
 
-      const schedules = await db
-        .select()
-        .from(repaymentSchedules)
-        .where(eq(repaymentSchedules.loanId, loan.id))
-        .orderBy(asc(repaymentSchedules.installmentNumber));
+        const [payment] = await tx
+          .select()
+          .from(payments)
+          .where(eq(payments.id, input.paymentId))
+          .for('update')
+          .limit(1);
+        if (!payment) return { errorStatus: 404 as const, errorMsg: 'Payment not found.' };
 
-      const openSchedules = schedules
-        .filter((s) => s.status !== 'CONFIRMED')
-        .map((s) => ({
-          id: s.id,
-          installmentNumber: s.installmentNumber,
-          dueDate: s.dueDate,
-          feesRemainingPaise: Math.max(0, s.feesDuePaise - s.paidFeesPaise),
-          interestRemainingPaise: Math.max(0, s.interestDuePaise - s.paidInterestPaise),
-          principalRemainingPaise: Math.max(0, s.principalDuePaise - s.paidPrincipalPaise),
-        }));
+        const [loan] = await tx
+          .select()
+          .from(loans)
+          .where(eq(loans.id, payment.loanId))
+          .for('update')
+          .limit(1);
+        if (!loan) return { errorStatus: 404 as const, errorMsg: 'Loan not found.' };
 
-      const match = evaluatePaymentMatch({
-        existingCallbackIds: existingCallback.map((c) => c.providerCallbackId || ''),
-        providerCallbackId: input.providerCallbackId,
-        reportedReference: payment.referenceNumber,
-        providerReference: input.providerReference,
-        reportedAmountPaise: payment.amountPaise,
-        confirmedAmountPaise: rupeesToPaise(input.confirmedAmountRupees),
-        openSchedules,
-        allowMultiInstallmentAllocation: true,
-      });
+        if (req.authUser!.role !== 'PLATFORM_ADMIN' && loan.institutionId !== instId) {
+          return {
+            errorStatus: 403 as const,
+            errorMsg: 'Forbidden: Loan belongs to another institution.',
+          };
+        }
 
-      if (match.outcome === 'DUPLICATE_IGNORED') {
-        return res.status(200).json({ outcome: 'DUPLICATE_IGNORED', reason: match.reason, payment });
-      }
+        if (existingCallback.length > 0) {
+          return {
+            earlyStatus: 200 as const,
+            body: {
+              outcome: 'DUPLICATE_IGNORED' as const,
+              reason: `Provider callback ${input.providerCallbackId} was already processed (idempotent).`,
+              payment,
+            },
+          };
+        }
 
-      const [vendor] = await db
-        .select()
-        .from(vendors)
-        .where(eq(vendors.id, loan.vendorId))
-        .limit(1);
+        if (!CALLBACK_ELIGIBLE.has(payment.status)) {
+          return {
+            errorStatus: 409 as const,
+            errorMsg: `Conflict: Payment in status ${payment.status} cannot accept provider callback.`,
+          };
+        }
 
-      // Apply Match Engine result inside one atomic DB transaction
-      const updated = await db.transaction(async (tx) => {
+        const schedules = await tx
+          .select()
+          .from(repaymentSchedules)
+          .where(eq(repaymentSchedules.loanId, loan.id))
+          .orderBy(asc(repaymentSchedules.installmentNumber))
+          .for('update');
+
+        const openSchedules = schedules
+          .filter((s) => s.status !== 'CONFIRMED')
+          .map((s) => ({
+            id: s.id,
+            installmentNumber: s.installmentNumber,
+            dueDate: s.dueDate,
+            feesRemainingPaise: Math.max(0, s.feesDuePaise - s.paidFeesPaise),
+            interestRemainingPaise: Math.max(0, s.interestDuePaise - s.paidInterestPaise),
+            principalRemainingPaise: Math.max(0, s.principalDuePaise - s.paidPrincipalPaise),
+          }));
+
+        const match = evaluatePaymentMatch({
+          existingCallbackIds: existingCallback.map((c) => c.providerCallbackId || ''),
+          providerCallbackId: input.providerCallbackId,
+          reportedReference: payment.referenceNumber,
+          providerReference: input.providerReference,
+          reportedAmountPaise: payment.amountPaise,
+          confirmedAmountPaise: rupeesToPaise(input.confirmedAmountRupees),
+          openSchedules,
+          allowMultiInstallmentAllocation: true,
+        });
+
+        if (match.outcome === 'DUPLICATE_IGNORED') {
+          return {
+            earlyStatus: 200 as const,
+            body: { outcome: 'DUPLICATE_IGNORED' as const, reason: match.reason, payment },
+          };
+        }
+
+        const [vendor] = await tx
+          .select()
+          .from(vendors)
+          .where(eq(vendors.id, loan.vendorId))
+          .limit(1);
+
         const [updatedPayment] = await tx
           .update(payments)
           .set({
@@ -883,16 +982,26 @@ loansAndPaymentsRouter.post(
           state: 'PENDING',
         });
 
-        return updatedPayment;
+        return {
+          institutionId: loan.institutionId,
+          body: { outcome: match.outcome, reason: match.reason, payment: updatedPayment, match },
+        };
       });
 
-      if (loan.institutionId) {
-        serverResponseCache.invalidateTag(`inst:${loan.institutionId}`);
+      if ('errorStatus' in txResult && txResult.errorStatus) {
+        return res.status(txResult.errorStatus).json({ error: txResult.errorMsg });
+      }
+      if ('earlyStatus' in txResult && txResult.earlyStatus) {
+        return res.status(txResult.earlyStatus).json(txResult.body);
+      }
+
+      if (txResult.institutionId) {
+        serverResponseCache.invalidateTag(`inst:${txResult.institutionId}`);
       } else {
         serverResponseCache.invalidateTag('lender:all');
       }
       await triggerOutboxProcessing();
-      return res.json({ outcome: match.outcome, reason: match.reason, payment: updated, match });
+      return res.json(txResult.body);
     } catch (err) {
       console.error('POST /payments/provider-callback error:', err);
       return res.status(500).json({ error: 'Provider callback reconciliation failed.' });
