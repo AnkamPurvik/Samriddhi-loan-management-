@@ -63,6 +63,25 @@ import {
   createSeededRelationalDatabase,
 } from '../utils/seedData';
 
+function getLocalTodayIso(offsetDays = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function makeUuidSuffix(len = 8): string {
+  return crypto.randomUUID().replace(/-/g, '').slice(0, len).toUpperCase();
+}
+
+const DEFAULT_PRODUCT_RATE_BY_STRUCTURE: Record<LoanStructureType, number> = {
+  MICROLOAN: 18.0,
+  TERM_LOAN: 16.5,
+  REVOLVING_CREDIT: 19.0,
+};
+
 export type AppRoute =
   | '/'
   | '/login'
@@ -159,6 +178,7 @@ interface SamriddhiContextValue {
     collateralDescription?: string;
     useOfFundsBreakdown?: UseOfFundsBreakdown;
     processingFeePct?: number;
+    interestRateAnnual?: number;
   }) => Promise<void>;
   payInstallment: (
     loanId: string,
@@ -792,8 +812,8 @@ export const SamriddhiProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const startingFloat = Math.round(params.initialWorkingCapital ?? 0);
     const badgeCode =
       params.role === UserRole.LENDER_OFFICER
-        ? `MFI-OFF-${Math.floor(100 + Math.random() * 899)}`
-        : `MSME-IN-${Math.floor(1000 + Math.random() * 8999)}`;
+        ? `MFI-OFF-${makeUuidSuffix(4)}`
+        : `MSME-IN-${makeUuidSuffix(4)}`;
 
     const newUserRecord: DbUserRecord = {
       id: uid,
@@ -1236,19 +1256,19 @@ export const SamriddhiProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       txs,
       lns,
       vendorProfile?.initialWorkingCapital ?? 0,
-      '2026-11-11'
+      getLocalTodayIso()
     );
   };
 
   const vendorFinancials = useMemo(() => {
     if (!currentUser) {
-      return calculateVendorFinancials([], [], 0, '2026-11-11');
+      return calculateVendorFinancials([], [], 0, getLocalTodayIso());
     }
     return calculateVendorFinancials(
       vendorTransactions,
       vendorLoans,
       currentUser.initialWorkingCapital,
-      '2026-11-11'
+      getLocalTodayIso()
     );
   }, [vendorTransactions, vendorLoans, currentUser]);
 
@@ -1290,14 +1310,14 @@ export const SamriddhiProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const addTransaction: SamriddhiContextValue['addTransaction'] = async (input) => {
     if (!currentUser) return;
     const finalType = input.isHouseholdDraw ? TransactionType.HOUSEHOLD_DRAW : input.type;
-    const txId = `tx-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const txId = `tx-${crypto.randomUUID()}`;
     const cleanNote = input.anomalyNote?.trim().slice(0, 240);
     const newTx: LedgerTransaction = {
       id: txId,
       vendorId: currentUser.id,
       businessId: currentUser.businessId || `biz-${currentUser.id}`,
       userId: currentUser.userId,
-      date: input.date || '2026-11-11',
+      date: input.date || getLocalTodayIso(),
       timestamp: new Date().toISOString(),
       description: input.description.trim().slice(0, 200),
       amount: roundCurrency(input.amount),
@@ -1359,17 +1379,23 @@ export const SamriddhiProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const applyForLoan: SamriddhiContextValue['applyForLoan'] = async (input) => {
     if (!currentUser) return;
-    const newLoanId = `APP-2026-${Math.floor(300 + Math.random() * 600)}`;
+    const newLoanId = `APP-${new Date().getFullYear()}-${makeUuidSuffix(6)}`;
     const sanitizedAmount = roundCurrency(input.requestedAmount);
-    const interestRate = 17.5;
-    const feePct = input.processingFeePct ?? 2.0;
+    const structure: LoanStructureType = input.loanStructure || 'MICROLOAN';
+    const matchedLoanProduct = state.relationalDb.loans.find(
+      (l) => l.lenderName === input.lenderName && l.loanStructure === structure
+    );
+    const interestRate =
+      input.interestRateAnnual ??
+      matchedLoanProduct?.interestRateAnnual ??
+      DEFAULT_PRODUCT_RATE_BY_STRUCTURE[structure];
+    const feePct = input.processingFeePct ?? matchedLoanProduct?.processingFeePct ?? 2.0;
     const disclosure = calculateLoanDisclosure(
       sanitizedAmount,
       interestRate,
       input.tenureMonths,
       feePct
     );
-    const structure: LoanStructureType = input.loanStructure || 'MICROLOAN';
 
     const newLoanRow: Omit<LoanFacility, 'schedule'> = {
       id: newLoanId,
@@ -1387,7 +1413,7 @@ export const SamriddhiProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       interestRateAnnual: interestRate,
       tenureMonths: input.tenureMonths,
       status: LoanStatus.SUBMITTED,
-      appliedDate: '2026-11-11',
+      appliedDate: getLocalTodayIso(),
       loanStructure: structure,
       collateralType: input.collateralType || 'UNSECURED',
       collateralDescription: input.collateralDescription?.trim().slice(0, 160),
@@ -1506,7 +1532,7 @@ export const SamriddhiProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           ...inst,
           submittedAmount: amountToPay,
           status: RepaymentStatus.AWAITING_CONFIRMATION,
-          paidAt: '2026-11-11',
+          paidAt: getLocalTodayIso(),
           paymentMode,
         };
       });
@@ -1527,11 +1553,11 @@ export const SamriddhiProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       });
 
       const repaymentTx: LedgerTransaction = {
-        id: `tx-rep-${Date.now()}`,
+        id: `tx-rep-${crypto.randomUUID()}`,
         vendorId: targetLoan.vendorId,
         businessId: targetLoan.businessId,
         userId: targetLoan.userId,
-        date: '2026-11-11',
+        date: getLocalTodayIso(),
         timestamp: new Date().toISOString(),
         description: `Loan Installment #${targetInst.installmentNumber} Submitted (${targetLoan.id})`,
         amount: amountToPay,
@@ -1578,7 +1604,7 @@ export const SamriddhiProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           ...inst,
           paidAmount: inst.totalAmount,
           status: RepaymentStatus.PAID,
-          reconciledAt: '2026-11-11',
+          reconciledAt: getLocalTodayIso(),
         };
       });
 
@@ -1722,7 +1748,7 @@ export const SamriddhiProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         action: `${nextVal ? 'Granted' : 'Revoked'} permission: ${key.replace(/([A-Z])/g, ' $1')}`,
         accessedFields: ['DPDP Consent Ledger'],
         blockedFields: nextVal ? [] : [key],
-        timestamp: '2026-11-11 Just now',
+        timestamp: `${getLocalTodayIso()} Just now`,
         isDemo: isDemoMode,
       };
 
@@ -1783,7 +1809,7 @@ export const SamriddhiProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             loan.sanctionedAmount,
             loan.interestRateAnnual,
             loan.tenureMonths,
-            '2026-12-11'
+            getLocalTodayIso(30)
           ).map((inst) => ({
             ...inst,
             loanId: loan.id,
@@ -1795,11 +1821,11 @@ export const SamriddhiProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
           // CRITICAL INVARIANT: Disbursed loan capital is a LIABILITY (LOAN_DISBURSAL), NEVER Business Income!
           disbursedTx = {
-            id: `tx-disb-${Date.now()}`,
+            id: `tx-disb-${crypto.randomUUID()}`,
             vendorId: loan.vendorId,
             businessId: loan.businessId,
             userId: loan.userId,
-            date: '2026-11-11',
+            date: getLocalTodayIso(),
             timestamp: new Date().toISOString(),
             description: `Net Loan Capital Disbursed (${loan.id} — after ₹${disclosure.processingFeeAmount} upfront fee)`,
             amount: disclosure.netDisbursedCash,
@@ -1821,7 +1847,7 @@ export const SamriddhiProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             effectiveAprPct: disclosure.effectiveAprPct,
             totalInterestPayable: disclosure.totalInterestPayable,
             totalPaybackAmount: disclosure.totalPaybackAmount,
-            disbursedDate: '2026-11-11',
+            disbursedDate: getLocalTodayIso(),
             nextDueDate: schedule[0]?.dueDate,
             nextInstallmentAmount: schedule[0]?.totalAmount,
           };
@@ -1891,7 +1917,7 @@ export const SamriddhiProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         action: 'Inspected Consented Borrower Risk Dossier',
         accessedFields: accessed,
         blockedFields: blocked,
-        timestamp: '2026-11-11 Just now',
+        timestamp: `${getLocalTodayIso()} Just now`,
         isDemo: isDemoMode,
       };
 

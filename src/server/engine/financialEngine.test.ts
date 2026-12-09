@@ -164,3 +164,59 @@ test('Amortization generator preserves exact integer paise principal sum', () =>
   const principalSum = schedule.reduce((sum, s) => sum + s.principalDuePaise, 0);
   assert.equal(principalSum, rupeesToPaise(25000));
 });
+
+test('Cash-plan trajectory emits daily dated points and ends at endingLiquidityAfterDebtPaise', () => {
+  const out = computeThreeScenarioForecast({
+    asOfDate: '2026-12-01',
+    windowStart: '2026-12-01',
+    windowEnd: '2026-12-05',
+    openingLiquidCashPaise: rupeesToPaise(10000),
+    reserveFloorPaise: rupeesToPaise(3000),
+    planLines: [
+      {
+        lineDate: '2026-12-02',
+        lineType: 'EXPECTED_RECEIPT',
+        label: 'Sales batch',
+        estimateAmountPaise: rupeesToPaise(4000),
+        confidenceLabel: 'ESTIMATE',
+      },
+      {
+        lineDate: '2026-12-03',
+        lineType: 'ESSENTIAL_OUTFLOW',
+        label: 'Stock',
+        estimateAmountPaise: rupeesToPaise(1500),
+        confidenceLabel: 'ESTIMATE',
+      },
+      {
+        lineDate: '2026-12-03',
+        lineType: 'PLANNED_HOUSEHOLD',
+        label: 'Groceries',
+        estimateAmountPaise: rupeesToPaise(500),
+        confidenceLabel: 'ESTIMATE',
+      },
+    ],
+    contractualRepaymentsDuePaise: rupeesToPaise(2500),
+    scheduledRepayments: [{ dueDate: '2026-12-04', amountDuePaise: rupeesToPaise(2500) }],
+    recordedDatesInLast30Days: ['2026-11-30'],
+    transactionsProvenanceCounts: { MANUAL: 1 },
+  });
+
+  const exp = out.scenarios.EXPECTED.trajectory;
+  assert.equal(exp.length, 5);
+  assert.deepEqual(exp, [
+    { date: '2026-12-01', balancePaise: rupeesToPaise(10000) },
+    { date: '2026-12-02', balancePaise: rupeesToPaise(14000) },
+    { date: '2026-12-03', balancePaise: rupeesToPaise(12000) },
+    { date: '2026-12-04', balancePaise: rupeesToPaise(9500) },
+    { date: '2026-12-05', balancePaise: rupeesToPaise(9500) },
+  ]);
+
+  for (const key of ['EXPECTED', 'CONSERVATIVE', 'OPTIMISTIC'] as const) {
+    const sc = out.scenarios[key];
+    assert.equal(sc.trajectory.length, 5);
+    assert.equal(
+      sc.trajectory[sc.trajectory.length - 1].balancePaise,
+      sc.endingLiquidityAfterDebtPaise
+    );
+  }
+});

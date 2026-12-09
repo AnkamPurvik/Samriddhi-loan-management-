@@ -386,8 +386,11 @@ test('BUG-01: POST /api/v1/transactions records all 3 Fast Daily Sheet legs with
     const { processOutboxBatchOnce } = await import('../server/worker/outboxWorker.ts');
     await new Promise((resolve) => setTimeout(resolve, 150));
     await processOutboxBatchOnce().catch(() => {});
-    fs.rmSync(tempPgDir, { recursive: true, force: true });
   }
+});
+
+test.after(() => {
+  fs.rmSync(tempPgDir, { recursive: true, force: true });
 });
 
 test('BUG-02 & BUG-03: Route allowlists, normalization, admin guards, 404 detection, and default home routes', () => {
@@ -528,4 +531,189 @@ test('BUG-04, BUG-07 & BUG-12: Source regression guards for cache isolation, mod
   for (const tag of formTags) {
     assert.ok(/\bnoValidate\b/.test(tag), `Expected noValidate on form tag: ${tag}`);
   }
+});
+
+test('T3: Reconciliation resolve enforces 422 without bank credit, 409 idempotency on double-submit, partial allocation, and full reversal restoration', async () => {
+  const app = createApiApp();
+
+  const [vendorRes, lenderRes] = await Promise.all([
+    injectExpress(app, {
+      method: 'POST',
+      url: '/api/v1/auth/demo-session',
+      body: { role: 'VENDOR' },
+    }),
+    injectExpress(app, {
+      method: 'POST',
+      url: '/api/v1/auth/demo-session',
+      body: { role: 'LENDER_OFFICER' },
+    }),
+  ]);
+  assert.equal(vendorRes.status, 200);
+  assert.equal(lenderRes.status, 200);
+
+  const vendorToken = vendorRes.json.token as string;
+  const lenderToken = lenderRes.json.token as string;
+  const bizId = vendorRes.json.businesses[0].id as string;
+
+  // Fetch seeded loan
+  const loansRes = await injectExpress(app, {
+    method: 'GET',
+    url: `/api/v1/businesses/${bizId}/loans`,
+    headers: { Authorization: `Bearer ${vendorToken}` },
+  });
+  assert.equal(loansRes.status, 200);
+  const loan = loansRes.json.loans[0];
+  const openSched = loan.schedule.find((s: { status: string }) => s.status !== 'CONFIRMED');
+  assert.ok(openSched, 'Expected an open non-confirmed installment');
+  const initialOutstanding = loan.outstandingPrincipalPaise as number;
+
+  // 1. Vendor reports a payment (no bank credit verified yet)
+  const repRes = await injectExpress(app, {
+    method: 'POST',
+    url: '/api/v1/payments',
+    headers: { Authorization: `Bearer ${vendorToken}` },
+    body: {
+      loanId: loan.id,
+      scheduleId: openSched.id,
+      amountRupees: Math.round(openSched.totalDuePaise) / 100,
+      paymentDate: new Date().toISOString().slice(0, 10),
+      paymentMode: 'UPI',
+      referenceNumber: `UTR-T3-${Date.now()}`,
+      idempotencyKey: `pmt-t3-${Date.now()}`,
+    },
+  });
+  assert.equal(repRes.status, 201);
+  const pmtId = repRes.json.payment.id as string;
+  const reportedAmountPaise = repRes.json.payment.amountPaise as number;
+
+  // 2. CONFIRM_EXACT without bank credit returns 422
+  const noBankRes = await injectExpress(app, {
+    method: 'POST',
+    url: `/api/v1/lender/reconciliation/${pmtId}/resolve`,
+    headers: { Authorization: `Bearer ${lenderToken}` },
+    body: {
+      action: 'CONFIRM_EXACT',
+      officerNote: 'Attempt confirm without bank credit',
+    },
+  });
+  assert.equal(noBankRes.status, 422);
+
+  // 3. ALLOCATE_PARTIAL allocates integer paise < claimed, keeps remaining due on schedule
+  const partialPaise = Math.floor(reportedAmountPaise / 2);
+  const partialRes = await injectExpress(app, {
+    method: 'POST',
+    url: `/api/v1/lender/reconciliation/${pmtId}/resolve`,
+    headers: { Authorization: `Bearer ${lenderToken}` },
+    body: {
+      action: 'ALLOCATE_PARTIAL',
+      verifiedAmountPaise: partialPaise,
+      providerReference: repRes.json.payment.referenceNumber,
+      officerNote: 'Verified half bank credit settlement',
+    },
+  });
+  assert.equal(partialRes.status, 200);
+  assert.equal(partialRes.json.payment.status, 'PARTIAL');
+  assert.equal(partialRes.json.payment.confirmedAmountPaise, partialPaise);
+
+  const afterPartialLoans = await injectExpress(app, {
+    method: 'GET',
+    url: `/api/v1/businesses/${bizId}/loans`,
+    headers: { Authorization: `Bearer ${vendorToken}` },
+  });
+  const afterPartialSched = afterPartialLoans.json.loans[0].schedule.find(
+    (s: { id: string }) => s.id === openSched.id
+  );
+  assert.equal(afterPartialSched.status, 'PARTIAL');
+  assert.equal(afterPartialSched.paidTotalPaise, partialPaise);
+  assert.ok(
+    afterPartialLoans.json.loans[0].outstandingPrincipalPaise <= initialOutstanding,
+    'Outstanding principal should reflect partial principal allocation'
+  );
+
+  // 4. REVERSE_EXCEPTION restores schedule paid*Paise, deletes allocations, restores loan principal
+  const reverseRes = await injectExpress(app, {
+    method: 'POST',
+    url: `/api/v1/lender/reconciliation/${pmtId}/resolve`,
+    headers: { Authorization: `Bearer ${lenderToken}` },
+    body: {
+      action: 'REVERSE_EXCEPTION',
+      officerNote: 'Reversing partial settlement after bank recall',
+    },
+  });
+  assert.equal(reverseRes.status, 200);
+  assert.equal(reverseRes.json.payment.status, 'REVERSED');
+
+  const afterReverseLoans = await injectExpress(app, {
+    method: 'GET',
+    url: `/api/v1/businesses/${bizId}/loans`,
+    headers: { Authorization: `Bearer ${vendorToken}` },
+  });
+  const afterReverseSched = afterReverseLoans.json.loans[0].schedule.find(
+    (s: { id: string }) => s.id === openSched.id
+  );
+  assert.equal(afterReverseSched.status, 'SCHEDULED');
+  assert.equal(afterReverseSched.paidTotalPaise, 0);
+  assert.equal(afterReverseLoans.json.loans[0].outstandingPrincipalPaise, initialOutstanding);
+
+  // 5. Re-resolving REVERSED or concurrent double-submit on CONFIRMED returns 409
+  const retryReversed = await injectExpress(app, {
+    method: 'POST',
+    url: `/api/v1/lender/reconciliation/${pmtId}/resolve`,
+    headers: { Authorization: `Bearer ${lenderToken}` },
+    body: {
+      action: 'REVERSE_EXCEPTION',
+      officerNote: 'Duplicate reverse check',
+    },
+  });
+  assert.equal(retryReversed.status, 409);
+
+  // Create second payment and test concurrent double CONFIRM_EXACT -> one 200, one 409
+  const rep2 = await injectExpress(app, {
+    method: 'POST',
+    url: '/api/v1/payments',
+    headers: { Authorization: `Bearer ${vendorToken}` },
+    body: {
+      loanId: loan.id,
+      scheduleId: openSched.id,
+      amountRupees: Math.round(openSched.totalDuePaise) / 100,
+      paymentDate: new Date().toISOString().slice(0, 10),
+      paymentMode: 'UPI',
+      referenceNumber: `UTR-T3-CONC-${Date.now()}`,
+      idempotencyKey: `pmt-t3-conc-${Date.now()}`,
+    },
+  });
+  assert.equal(rep2.status, 201);
+  const pmt2Id = rep2.json.payment.id as string;
+
+  const [r1, r2] = await Promise.all([
+    injectExpress(app, {
+      method: 'POST',
+      url: `/api/v1/lender/reconciliation/${pmt2Id}/resolve`,
+      headers: { Authorization: `Bearer ${lenderToken}` },
+      body: {
+        action: 'CONFIRM_EXACT',
+        verifiedAmountPaise: rep2.json.payment.amountPaise,
+        providerReference: rep2.json.payment.referenceNumber,
+        officerNote: 'Concurrent confirm #1',
+      },
+    }),
+    injectExpress(app, {
+      method: 'POST',
+      url: `/api/v1/lender/reconciliation/${pmt2Id}/resolve`,
+      headers: { Authorization: `Bearer ${lenderToken}` },
+      body: {
+        action: 'CONFIRM_EXACT',
+        verifiedAmountPaise: rep2.json.payment.amountPaise,
+        providerReference: rep2.json.payment.referenceNumber,
+        officerNote: 'Concurrent confirm #2',
+      },
+    }),
+  ]);
+  const statuses = [r1.status, r2.status].sort();
+  assert.deepEqual(statuses, [200, 409]);
+
+  // Drain any background outbox tick scheduled during resolution before PGlite cleanup
+  const { processOutboxBatchOnce } = await import('../server/worker/outboxWorker.ts');
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  await processOutboxBatchOnce().catch(() => {});
 });

@@ -127,6 +127,12 @@ async function initDbInstanceAsync(): Promise<AppDatabase> {
   const mode = detectMode();
   global._samriddhiDbMode = mode;
 
+  if (mode === 'pglite_vercel_ephemeral') {
+    console.error(
+      '[SAMRIDDHI CONFIG ERROR] DATABASE_URL is required on Vercel! Running in pglite_vercel_ephemeral fallback: each serverless container uses isolated ephemeral storage and cold starts wipe data.'
+    );
+  }
+
   if (mode === 'external_url' || mode === 'cloud_sql') {
     const pool = getPool();
     global._samriddhiDbInstance = drizzleNodePg(pool, { schema });

@@ -47,6 +47,11 @@ export interface DataConfidenceMetrics {
   calculatedAt: string;
 }
 
+export interface ScenarioTrajectoryPoint {
+  date: string;
+  balancePaise: number;
+}
+
 export interface ScenarioForecastResult {
   scenario: ForecastScenario;
   multiplierLabel: string;
@@ -56,10 +61,12 @@ export interface ScenarioForecastResult {
   committedOutflowsPaise: number;
   plannedHouseholdPaise: number;
   reserveFloorPaise: number;
+  endingLiquidityAfterDebtPaise: number;
   forecastCashForDebtPaise: number;
   contractualRepaymentsDuePaise: number;
   repaymentGapPaise: number;
   headroomAboveReservePaise: number;
+  trajectory: ScenarioTrajectoryPoint[];
 }
 
 export interface FinancialIntelligenceOutput {
@@ -92,6 +99,7 @@ export interface ThreeScenarioInput {
   reserveFloorPaise: number;
   planLines: PlanLineInput[];
   contractualRepaymentsDuePaise: number;
+  scheduledRepayments?: Array<{ dueDate: string; amountDuePaise: number }>;
   nextDueDate?: string;
   recordedDatesInLast30Days: string[];
   windowDaysForConfidence?: number;
@@ -172,37 +180,128 @@ export function computeThreeScenarioForecast(
   const haircutPct = input.conservativeHaircutPct ?? 25;
   const liftPct = input.optimisticLiftPct ?? 15;
 
+  const enumerateWindowDates = (startIso: string, endIso: string): string[] => {
+    const startMs = Date.parse(`${startIso}T00:00:00Z`);
+    const endMs = Date.parse(`${endIso}T00:00:00Z`);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
+      return [startIso];
+    }
+    const totalDays = Math.min(365, Math.floor((endMs - startMs) / 86_400_000));
+    const list: string[] = [];
+    for (let i = 0; i <= totalDays; i += 1) {
+      list.push(new Date(startMs + i * 86_400_000).toISOString().slice(0, 10));
+    }
+    return list;
+  };
+
+  const windowDates = enumerateWindowDates(input.windowStart, input.windowEnd);
+  const firstDate = windowDates[0];
+  const lastDate = windowDates[windowDates.length - 1];
+  const clampDateToWindow = (iso: string): string => {
+    if (!iso || iso < firstDate) return firstDate;
+    if (iso > lastDate) return lastDate;
+    return iso;
+  };
+
+  const rawReceiptsByDate = new Map<string, number>();
+  const outflowsByDate = new Map<string, number>();
+  for (const line of input.planLines) {
+    const amt = Math.max(0, Math.round(line.estimateAmountPaise));
+    const bucket = clampDateToWindow(line.lineDate);
+    if (line.lineType === 'EXPECTED_RECEIPT') {
+      rawReceiptsByDate.set(bucket, (rawReceiptsByDate.get(bucket) || 0) + amt);
+    } else if (
+      line.lineType === 'ESSENTIAL_OUTFLOW' ||
+      line.lineType === 'COMMITTED_OUTFLOW' ||
+      line.lineType === 'PLANNED_HOUSEHOLD'
+    ) {
+      outflowsByDate.set(bucket, (outflowsByDate.get(bucket) || 0) + amt);
+    }
+  }
+
+  const repaymentsByDate = new Map<string, number>();
+  const contractualDue = Math.max(0, Math.round(input.contractualRepaymentsDuePaise));
+  if (input.scheduledRepayments && input.scheduledRepayments.length > 0) {
+    let scheduledTotal = 0;
+    for (const rep of input.scheduledRepayments) {
+      const amt = Math.max(0, Math.round(rep.amountDuePaise));
+      if (amt <= 0) continue;
+      scheduledTotal += amt;
+      const bucket = clampDateToWindow(rep.dueDate);
+      repaymentsByDate.set(bucket, (repaymentsByDate.get(bucket) || 0) + amt);
+    }
+    const diff = contractualDue - scheduledTotal;
+    if (diff !== 0) {
+      const fallbackBucket = clampDateToWindow(input.nextDueDate || lastDate);
+      repaymentsByDate.set(fallbackBucket, (repaymentsByDate.get(fallbackBucket) || 0) + diff);
+    }
+  } else if (contractualDue > 0) {
+    const fallbackBucket = clampDateToWindow(input.nextDueDate || lastDate);
+    repaymentsByDate.set(fallbackBucket, contractualDue);
+  }
+
   const buildScenario = (
     scenario: ForecastScenario,
     receiptMultiplier: number,
     multiplierLabel: string
   ): ScenarioForecastResult => {
+    const openingPaise = Math.round(input.openingLiquidCashPaise);
     const scenarioReceipts = Math.round(baseExpectedReceiptsPaise * receiptMultiplier);
+    const endingLiquidityAfterDebtPaise =
+      openingPaise +
+      scenarioReceipts -
+      essentialOutflowsPaise -
+      committedOutflowsPaise -
+      plannedHouseholdPaise -
+      contractualDue;
+
     const forecastCashForDebt =
-      Math.round(input.openingLiquidCashPaise) +
+      openingPaise +
       scenarioReceipts -
       essentialOutflowsPaise -
       committedOutflowsPaise -
       plannedHouseholdPaise -
       Math.round(input.reserveFloorPaise);
 
-    const contractualDue = Math.max(0, Math.round(input.contractualRepaymentsDuePaise));
     const repaymentGap = Math.max(0, contractualDue - forecastCashForDebt);
     const headroom = forecastCashForDebt - contractualDue;
+
+    let cumRawReceipts = 0;
+    let cumOutflows = 0;
+    let cumRepayments = 0;
+    const trajectory: ScenarioTrajectoryPoint[] = windowDates.map((date) => {
+      cumRawReceipts += rawReceiptsByDate.get(date) || 0;
+      cumOutflows += outflowsByDate.get(date) || 0;
+      cumRepayments += repaymentsByDate.get(date) || 0;
+      const cumScaledReceipts = Math.round(cumRawReceipts * receiptMultiplier);
+      return {
+        date,
+        balancePaise: openingPaise + cumScaledReceipts - cumOutflows - cumRepayments,
+      };
+    });
+
+    if (trajectory.length > 0) {
+      trajectory[trajectory.length - 1] = {
+        date: trajectory[trajectory.length - 1].date,
+        balancePaise: endingLiquidityAfterDebtPaise,
+      };
+    }
 
     return {
       scenario,
       multiplierLabel,
-      openingLiquidCashPaise: Math.round(input.openingLiquidCashPaise),
+      openingLiquidCashPaise: openingPaise,
       expectedReceiptsPaise: scenarioReceipts,
       essentialOutflowsPaise,
       committedOutflowsPaise,
       plannedHouseholdPaise,
       reserveFloorPaise: Math.round(input.reserveFloorPaise),
+      endingLiquidityAfterDebtPaise,
       forecastCashForDebtPaise: forecastCashForDebt,
       contractualRepaymentsDuePaise: contractualDue,
       repaymentGapPaise: repaymentGap,
       headroomAboveReservePaise: headroom,
+      trajectory,
     };
   };
 

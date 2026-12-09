@@ -1454,9 +1454,20 @@ consentLenderAdminRouter.get(
 
 const officerResolveSchema = z.object({
   action: z.enum(['CONFIRM_EXACT', 'ALLOCATE_PARTIAL', 'REVERSE_EXCEPTION']),
-  verifiedAmountRupees: z.number().positive().max(50000000).optional(),
+  verifiedAmountPaise: z.number().int().positive().max(5_000_000_000).optional(),
+  providerReference: z.string().trim().min(1).max(120).optional(),
   officerNote: z.string().trim().min(3).max(240),
 });
+
+const RESOLVABLE_PAYMENT_STATUSES = new Set(['NEEDS_REVIEW', 'VENDOR_REPORTED', 'PARTIAL']);
+
+class HttpStatusError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
 
 consentLenderAdminRouter.post(
   '/lender/reconciliation/:paymentId/resolve',
@@ -1466,28 +1477,134 @@ consentLenderAdminRouter.post(
     try {
       const parsed = officerResolveSchema.safeParse(req.body);
       if (!parsed.success) {
-        return res.status(400).json({ error: 'Valid officer action and note are required.' });
+        return res.status(400).json({ error: 'Valid officer action, integer paise amount, and note are required.' });
       }
       const input = parsed.data;
-
-      const [payment] = await db
-        .select()
-        .from(payments)
-        .where(eq(payments.id, req.params.paymentId))
-        .limit(1);
-      if (!payment) return res.status(404).json({ error: 'Payment not found.' });
-
-      const [loan] = await db.select().from(loans).where(eq(loans.id, payment.loanId)).limit(1);
-      if (!loan) return res.status(404).json({ error: 'Loan not found.' });
-
       const instId = await resolveInstitutionForUser(req.authUser!.id);
-      if (req.authUser!.role !== 'PLATFORM_ADMIN' && loan.institutionId !== instId) {
-        return res.status(403).json({ error: 'Forbidden: Loan belongs to another institution.' });
-      }
 
-      if (input.action === 'REVERSE_EXCEPTION') {
-        const [reversed] = await db.transaction(async (tx) => {
-          const [upd] = await tx
+      const outcome = await db.transaction(async (tx) => {
+        const [payment] = await tx
+          .select()
+          .from(payments)
+          .where(eq(payments.id, req.params.paymentId))
+          .for('update')
+          .limit(1);
+        if (!payment) throw new HttpStatusError(404, 'Payment not found.');
+
+        const [loan] = await tx
+          .select()
+          .from(loans)
+          .where(eq(loans.id, payment.loanId))
+          .for('update')
+          .limit(1);
+        if (!loan) throw new HttpStatusError(404, 'Loan not found.');
+
+        if (req.authUser!.role !== 'PLATFORM_ADMIN' && loan.institutionId !== instId) {
+          throw new HttpStatusError(403, 'Forbidden: Loan belongs to another institution.');
+        }
+
+        if (!RESOLVABLE_PAYMENT_STATUSES.has(payment.status)) {
+          throw new HttpStatusError(
+            409,
+            `Conflict: Payment is already in status ${payment.status} and cannot be resolved again.`
+          );
+        }
+
+        if (input.action === 'REVERSE_EXCEPTION') {
+          const existingAllocs = await tx
+            .select()
+            .from(paymentAllocations)
+            .where(eq(paymentAllocations.paymentId, payment.id));
+
+          let totalReversedPrincipalPaise = 0;
+
+          if (existingAllocs.length > 0) {
+            const allocBySched = new Map<
+              string,
+              { fees: number; interest: number; principal: number; total: number }
+            >();
+            for (const a of existingAllocs) {
+              totalReversedPrincipalPaise += a.allocatedPrincipalPaise;
+              const cur = allocBySched.get(a.scheduleId) || {
+                fees: 0,
+                interest: 0,
+                principal: 0,
+                total: 0,
+              };
+              cur.fees += a.allocatedFeesPaise;
+              cur.interest += a.allocatedInterestPaise;
+              cur.principal += a.allocatedPrincipalPaise;
+              cur.total += a.allocatedTotalPaise;
+              allocBySched.set(a.scheduleId, cur);
+            }
+
+            const schedRows = await tx
+              .select()
+              .from(repaymentSchedules)
+              .where(inArray(repaymentSchedules.id, [...allocBySched.keys()]))
+              .for('update');
+
+            for (const sched of schedRows) {
+              const rev = allocBySched.get(sched.id)!;
+              const nextFees = Math.max(0, sched.paidFeesPaise - rev.fees);
+              const nextInt = Math.max(0, sched.paidInterestPaise - rev.interest);
+              const nextPrin = Math.max(0, sched.paidPrincipalPaise - rev.principal);
+              const nextTotal = Math.max(0, sched.paidTotalPaise - rev.total);
+              const nextStatus =
+                nextTotal <= 0
+                  ? 'SCHEDULED'
+                  : nextTotal < sched.totalDuePaise
+                    ? 'PARTIAL'
+                    : 'CONFIRMED';
+
+              await tx
+                .update(repaymentSchedules)
+                .set({
+                  paidFeesPaise: nextFees,
+                  paidInterestPaise: nextInt,
+                  paidPrincipalPaise: nextPrin,
+                  paidTotalPaise: nextTotal,
+                  status: nextStatus,
+                  updatedAt: new Date(),
+                })
+                .where(eq(repaymentSchedules.id, sched.id));
+            }
+
+            await tx
+              .delete(paymentAllocations)
+              .where(eq(paymentAllocations.paymentId, payment.id));
+          } else if (payment.scheduleId) {
+            const [sched] = await tx
+              .select()
+              .from(repaymentSchedules)
+              .where(eq(repaymentSchedules.id, payment.scheduleId))
+              .for('update')
+              .limit(1);
+            if (sched && sched.paidTotalPaise <= 0) {
+              await tx
+                .update(repaymentSchedules)
+                .set({ status: 'SCHEDULED', updatedAt: new Date() })
+                .where(eq(repaymentSchedules.id, sched.id));
+            }
+          }
+
+          if (totalReversedPrincipalPaise > 0 || loan.status === 'CLOSED') {
+            const restoredOutstanding = Math.min(
+              loan.sanctionedPrincipalPaise,
+              loan.outstandingPrincipalPaise + totalReversedPrincipalPaise
+            );
+            await tx
+              .update(loans)
+              .set({
+                outstandingPrincipalPaise: restoredOutstanding,
+                status: loan.status === 'CLOSED' && restoredOutstanding > 0 ? 'DISBURSED' : loan.status,
+                closedDate: loan.status === 'CLOSED' && restoredOutstanding > 0 ? null : loan.closedDate,
+                updatedAt: new Date(),
+              })
+              .where(eq(loans.id, loan.id));
+          }
+
+          const [reversed] = await tx
             .update(payments)
             .set({
               status: 'REVERSED',
@@ -1499,13 +1616,6 @@ consentLenderAdminRouter.post(
             .where(eq(payments.id, payment.id))
             .returning();
 
-          if (payment.scheduleId) {
-            await tx
-              .update(repaymentSchedules)
-              .set({ status: 'SCHEDULED', updatedAt: new Date() })
-              .where(eq(repaymentSchedules.id, payment.scheduleId));
-          }
-
           await tx.insert(auditLogs).values({
             actorUserId: req.authUser!.id,
             actorName: req.authUser!.fullName,
@@ -1513,56 +1623,87 @@ consentLenderAdminRouter.post(
             action: 'OFFICER_PAYMENT_REVERSED',
             entityType: 'PAYMENT',
             entityId: payment.id,
-            metadata: { officerNote: input.officerNote },
+            metadata: {
+              officerNote: input.officerNote,
+              reversedPrincipalPaise: totalReversedPrincipalPaise,
+            },
           });
 
-          return [upd];
+          return {
+            institutionId: loan.institutionId,
+            body: { payment: reversed },
+            ranOutbox: false,
+          };
+        }
+
+        // CONFIRM_EXACT vs ALLOCATE_PARTIAL distinct integer-paise validation
+        const verifiedPaise = input.verifiedAmountPaise ?? payment.confirmedAmountPaise ?? null;
+
+        if (input.action === 'CONFIRM_EXACT') {
+          if (verifiedPaise === null || !Number.isInteger(verifiedPaise) || verifiedPaise <= 0) {
+            throw new HttpStatusError(422, 'no bank credit; use verifiedAmount');
+          }
+          if (verifiedPaise < payment.amountPaise) {
+            throw new HttpStatusError(
+              422,
+              `Verified bank credit (${verifiedPaise} paise) is less than claimed (${payment.amountPaise} paise); use ALLOCATE_PARTIAL.`
+            );
+          }
+        } else {
+          // ALLOCATE_PARTIAL
+          if (
+            verifiedPaise === null ||
+            !Number.isInteger(verifiedPaise) ||
+            verifiedPaise <= 0 ||
+            verifiedPaise >= payment.amountPaise
+          ) {
+            throw new HttpStatusError(
+              422,
+              `ALLOCATE_PARTIAL requires 0 < verifiedAmountPaise < claimed amountPaise (${payment.amountPaise}).`
+            );
+          }
+        }
+
+        const providerRef =
+          input.providerReference ??
+          (payment.providerCallbackId ? payment.referenceNumber : 'UNVERIFIED-NO-UTR');
+
+        const schedules = await tx
+          .select()
+          .from(repaymentSchedules)
+          .where(eq(repaymentSchedules.loanId, loan.id))
+          .orderBy(asc(repaymentSchedules.installmentNumber))
+          .for('update');
+
+        const openSchedules = schedules
+          .filter((s) => s.status !== 'CONFIRMED')
+          .map((s) => ({
+            id: s.id,
+            installmentNumber: s.installmentNumber,
+            dueDate: s.dueDate,
+            feesRemainingPaise: Math.max(0, s.feesDuePaise - s.paidFeesPaise),
+            interestRemainingPaise: Math.max(0, s.interestDuePaise - s.paidInterestPaise),
+            principalRemainingPaise: Math.max(0, s.principalDuePaise - s.paidPrincipalPaise),
+          }));
+
+        const match = evaluatePaymentMatch({
+          existingCallbackIds: [],
+          providerCallbackId: `OFFICER-${Date.now()}`,
+          reportedReference: payment.referenceNumber,
+          providerReference: providerRef,
+          reportedAmountPaise: payment.amountPaise,
+          confirmedAmountPaise: verifiedPaise,
+          openSchedules,
+          allowMultiInstallmentAllocation: true,
         });
 
-        invalidateInstitutionLenderCache(loan.institutionId);
-        return res.json({ payment: reversed });
-      }
+        const finalStatus = input.action === 'ALLOCATE_PARTIAL' ? 'PARTIAL' : 'CONFIRMED';
 
-      // CONFIRM_EXACT or ALLOCATE_PARTIAL via Match Engine
-      const schedules = await db
-        .select()
-        .from(repaymentSchedules)
-        .where(eq(repaymentSchedules.loanId, loan.id))
-        .orderBy(asc(repaymentSchedules.installmentNumber));
-
-      const openSchedules = schedules
-        .filter((s) => s.status !== 'CONFIRMED')
-        .map((s) => ({
-          id: s.id,
-          installmentNumber: s.installmentNumber,
-          dueDate: s.dueDate,
-          feesRemainingPaise: Math.max(0, s.feesDuePaise - s.paidFeesPaise),
-          interestRemainingPaise: Math.max(0, s.interestDuePaise - s.paidInterestPaise),
-          principalRemainingPaise: Math.max(0, s.principalDuePaise - s.paidPrincipalPaise),
-        }));
-
-      const confirmedPaise = input.verifiedAmountRupees
-        ? rupeesToPaise(input.verifiedAmountRupees)
-        : payment.confirmedAmountPaise || payment.amountPaise;
-
-      const match = evaluatePaymentMatch({
-        existingCallbackIds: [],
-        providerCallbackId: `OFFICER-${Date.now()}`,
-        reportedReference: payment.referenceNumber,
-        providerReference: payment.referenceNumber,
-        reportedAmountPaise: payment.amountPaise,
-        confirmedAmountPaise: confirmedPaise,
-        openSchedules,
-        allowMultiInstallmentAllocation: true,
-      });
-
-      const resolved = await db.transaction(async (tx) => {
-        const finalStatus = match.outcome === 'PARTIAL' ? 'PARTIAL' : 'CONFIRMED';
         const [upd] = await tx
           .update(payments)
           .set({
             status: finalStatus,
-            confirmedAmountPaise: confirmedPaise,
+            confirmedAmountPaise: verifiedPaise,
             reconciliationNote: `Officer Reconciled (${finalStatus}): ${input.officerNote}`,
             reconciledByUserId: req.authUser!.id,
             reconciledAt: new Date(),
@@ -1624,7 +1765,12 @@ consentLenderAdminRouter.post(
           action: `OFFICER_RECONCILIATION_${finalStatus}`,
           entityType: 'PAYMENT',
           entityId: payment.id,
-          metadata: { officerNote: input.officerNote, confirmedPaise },
+          metadata: {
+            officerNote: input.officerNote,
+            confirmedPaise: verifiedPaise,
+            action: input.action,
+            providerRef,
+          },
         });
 
         await tx.insert(outboxEvents).values({
@@ -1635,13 +1781,22 @@ consentLenderAdminRouter.post(
           state: 'PENDING',
         });
 
-        return upd;
+        return {
+          institutionId: loan.institutionId,
+          body: { payment: upd, match },
+          ranOutbox: true,
+        };
       });
 
-      invalidateInstitutionLenderCache(loan.institutionId);
-      await triggerOutboxProcessing();
-      return res.json({ payment: resolved, match });
+      invalidateInstitutionLenderCache(outcome.institutionId);
+      if (outcome.ranOutbox) {
+        await triggerOutboxProcessing();
+      }
+      return res.json(outcome.body);
     } catch (err) {
+      if (err instanceof HttpStatusError) {
+        return res.status(err.status).json({ error: err.message });
+      }
       console.error('POST /lender/reconciliation/:paymentId/resolve error:', err);
       return res.status(500).json({ error: 'Failed to resolve payment exception.' });
     }

@@ -162,6 +162,7 @@ export async function recomputeBusinessIntelligence(
 
   let contractualRepaymentsDuePaise = 0;
   let nextDueDate: string | undefined;
+  const scheduledRepayments: Array<{ dueDate: string; amountDuePaise: number }> = [];
 
   if (bizLoans.length > 0) {
     const loanIds = bizLoans.map((l) => l.id);
@@ -178,6 +179,7 @@ export async function recomputeBusinessIntelligence(
       if (!nextDueDate) nextDueDate = s.dueDate;
       if (s.dueDate <= windowEnd) {
         contractualRepaymentsDuePaise += openDue;
+        scheduledRepayments.push({ dueDate: s.dueDate, amountDuePaise: openDue });
       }
     }
   }
@@ -200,6 +202,7 @@ export async function recomputeBusinessIntelligence(
       confidenceLabel: l.confidenceLabel,
     })),
     contractualRepaymentsDuePaise,
+    scheduledRepayments,
     nextDueDate,
     recordedDatesInLast30Days: recordedDates,
     windowDaysForConfidence: 14,

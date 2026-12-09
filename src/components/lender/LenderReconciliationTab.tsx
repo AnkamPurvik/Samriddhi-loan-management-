@@ -349,29 +349,38 @@ export const LenderReconciliationTab: React.FC<LenderReconciliationTabProps> = (
                         Principal)
                       </p>
                       <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          disabled={resolvingAction !== null}
-                          onClick={() => void runResolve(selected, 'CONFIRM_EXACT')}
-                          className="min-h-[38px] px-4 py-2 rounded-full bg-primary-container hover:bg-primary-deep text-on-primary text-xs font-semibold inline-flex items-center gap-1.5"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Confirm Full Credit</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={resolvingAction !== null}
-                          onClick={() => void runResolve(selected, 'ALLOCATE_PARTIAL')}
-                          className="min-h-[38px] px-4 py-2 rounded-full bg-status-reported-bg border border-tertiary-soft/50 text-status-reported-text text-xs font-semibold inline-flex items-center gap-1.5"
-                        >
-                          <Split className="w-3.5 h-3.5" />
-                          <span>Approve Partial Settlement</span>
-                        </button>
+                        {selected.confirmedAmountPaise !== null &&
+                          selected.confirmedAmountPaise !== undefined &&
+                          selected.confirmedAmountPaise >= selected.amountPaise && (
+                            <button
+                              type="button"
+                              disabled={resolvingAction !== null}
+                              onClick={() => void runResolve(selected, 'CONFIRM_EXACT')}
+                              className="min-h-[38px] px-4 py-2 rounded-full bg-primary-container hover:bg-primary-deep text-on-primary text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Confirm Full Credit</span>
+                            </button>
+                          )}
+                        {selected.confirmedAmountPaise !== null &&
+                          selected.confirmedAmountPaise !== undefined &&
+                          selected.confirmedAmountPaise > 0 &&
+                          selected.confirmedAmountPaise < selected.amountPaise && (
+                            <button
+                              type="button"
+                              disabled={resolvingAction !== null}
+                              onClick={() => void runResolve(selected, 'ALLOCATE_PARTIAL')}
+                              className="min-h-[38px] px-4 py-2 rounded-full bg-status-reported-bg border border-tertiary-soft/50 text-status-reported-text text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              <Split className="w-3.5 h-3.5" />
+                              <span>Approve Partial Settlement</span>
+                            </button>
+                          )}
                         <button
                           type="button"
                           disabled={resolvingAction !== null}
                           onClick={() => void runResolve(selected, 'REVERSE_EXCEPTION')}
-                          className="min-h-[38px] px-4 py-2 rounded-full bg-status-shortfall-bg border border-error-crimson/25 text-status-shortfall-text text-xs font-semibold inline-flex items-center gap-1.5"
+                          className="min-h-[38px] px-4 py-2 rounded-full bg-status-shortfall-bg border border-error-crimson/25 text-status-shortfall-text text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
                           <span>Reverse &amp; Reopen</span>

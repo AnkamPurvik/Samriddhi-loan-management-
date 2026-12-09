@@ -1,20 +1,25 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Samriddhi Loan Management
 
-# Run and deploy your AI Studio app
+MSME cashbook, 3-scenario repayment readiness forecasting, and consent-gated microloan platform built with React 19, Vite, Express, Drizzle ORM, and PostgreSQL (with local PGlite fallback).
 
-This contains everything you need to run your app locally.
+## Database & Environment Variables
 
-View your app in AI Studio: https://ai.studio/apps/8f7cdaaa-1b1f-4520-899a-e1706c4ba339
+### Production (Vercel / Hosted Node)
+Set `DATABASE_URL` (or `POSTGRES_URL`) in Vercel Project Environment Variables to a hosted PostgreSQL database (Neon, Supabase, etc.). Without `DATABASE_URL`, serverless deployments fall back to `pglite_vercel_ephemeral`, which resets on cold starts and is not shared across instances.
 
-## Run Locally
+| Variable | Required | Description |
+| --- | --- | --- |
+| `DATABASE_URL` | Yes (Production) | PostgreSQL connection string (`postgresql://...`). |
+| `SESSION_SIGNING_SECRET` | Recommended | >=16 char HMAC secret for session cookies/tokens. |
+| `VAULT_SIGNING_SECRET` | Recommended | >=16 char HMAC secret for signed vault download URLs. |
+| `ADMIN_ACCESS_KEY` | Optional | Passkey for `/admin/login`. |
+| `ADMIN_ALLOWED_EMAILS` | Optional | Comma-separated allowlisted admin emails for Google SSO. |
+| `FIREBASE_PROJECT_ID` | Optional | Overrides `firebase-applet-config.json` project ID. |
 
-**Prerequisites:**  Node.js
+### Schema Push & Idempotent Seed
 
+```bash
+npm run db:push && npm run db:seed
+```
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+Both commands are idempotent and safe to re-run against an existing PostgreSQL database.

@@ -255,9 +255,43 @@ export const VendorCashPlanV3: React.FC = () => {
   const focusedScenario = liveScenarios ? liveScenarios[activeScenario] : null;
   const isShortfall = Boolean(focusedScenario && focusedScenario.repaymentGapPaise > 0);
 
-  // Build 7-point trajectory curves for the Multi-Spline SVG chart
+  // Build daily trajectory curves directly from engine trajectory[] (no synthetic interpolation)
   const svgChart = useMemo(() => {
     if (!liveScenarios) return null;
+
+    const expTraj = liveScenarios.EXPECTED.trajectory;
+    const optTraj = liveScenarios.OPTIMISTIC.trajectory;
+    const conTraj = liveScenarios.CONSERVATIVE.trajectory;
+
+    if (
+      !Array.isArray(expTraj) ||
+      expTraj.length === 0 ||
+      !Array.isArray(optTraj) ||
+      optTraj.length === 0 ||
+      !Array.isArray(conTraj) ||
+      conTraj.length === 0
+    ) {
+      return null;
+    }
+
+    const toRupeesPts = (traj: Array<{ date: string; balancePaise: number }>) =>
+      traj.map((pt) => pt.balancePaise / 100).filter((v) => Number.isFinite(v));
+
+    const expPts = toRupeesPts(expTraj);
+    const optPts = toRupeesPts(optTraj);
+    const conPts = toRupeesPts(conTraj);
+
+    if (
+      expPts.length !== expTraj.length ||
+      optPts.length !== optTraj.length ||
+      conPts.length !== conTraj.length
+    ) {
+      return null;
+    }
+
+    const rawFloor = liveScenarios.liveReservePaise / 100;
+    const floorVal = Number.isFinite(rawFloor) ? rawFloor : 0;
+
     const W = 680;
     const H = 230;
     const padL = 56;
@@ -267,42 +301,23 @@ export const VendorCashPlanV3: React.FC = () => {
     const innerW = W - padL - padR;
     const innerH = H - padT - padB;
 
-    const opening = liveScenarios.EXPECTED.openingLiquidCashPaise / 100;
-    const expEnd = liveScenarios.EXPECTED.endingLiquidityAfterDebtPaise / 100;
-    const optEnd = liveScenarios.OPTIMISTIC.endingLiquidityAfterDebtPaise / 100;
-    const conEnd = liveScenarios.CONSERVATIVE.endingLiquidityAfterDebtPaise / 100;
-    const floorVal = liveScenarios.liveReservePaise / 100;
-
-    // 7 checkpoints across the horizon with realistic mid-period dip (repayment/stock cycle)
-    const buildSeries = (endVal: number, dipFactor: number) => {
-      const delta = endVal - opening;
-      return [
-        opening,
-        opening + delta * 0.22 + Math.abs(delta) * 0.04,
-        opening + delta * 0.45 - Math.abs(delta) * dipFactor,
-        opening + delta * 0.52 - Math.abs(delta) * (dipFactor * 1.15),
-        opening + delta * 0.76,
-        opening + delta * 0.9,
-        endVal,
-      ];
-    };
-
-    const expPts = buildSeries(expEnd, 0.08);
-    const optPts = buildSeries(optEnd, 0.03);
-    const conPts = buildSeries(conEnd, 0.14);
-
-    const allVals = [...expPts, ...optPts, ...conPts, floorVal, 0];
+    const allVals = [...expPts, ...optPts, ...conPts, floorVal];
     const minV = Math.min(...allVals);
-    const maxV = Math.max(...allVals, floorVal + 2000, 5000);
+    const maxV = Math.max(...allVals);
     const span = Math.max(1000, maxV - minV);
     const yMin = minV - span * 0.1;
     const yMax = maxV + span * 0.12;
 
-    const toX = (i: number) => padL + (i / 6) * innerW;
+    const denom = Math.max(1, expPts.length - 1);
+    const toX = (i: number) => padL + (i / denom) * innerW;
     const toY = (v: number) => padT + ((yMax - v) / (yMax - yMin)) * innerH;
 
-    const toPath = (pts: number[]) =>
-      pts
+    const toPath = (pts: number[]) => {
+      if (pts.length === 1) {
+        const y = toY(pts[0]).toFixed(1);
+        return `M ${padL.toFixed(1)} ${y} L ${(padL + innerW).toFixed(1)} ${y}`;
+      }
+      return pts
         .map((v, i) => {
           const x = toX(i);
           const y = toY(v);
@@ -313,19 +328,43 @@ export const VendorCashPlanV3: React.FC = () => {
           return `C ${cx} ${py.toFixed(1)}, ${cx} ${y.toFixed(1)}, ${x.toFixed(1)} ${y.toFixed(1)}`;
         })
         .join(' ');
+    };
 
     const floorY = toY(floorVal);
     const baselineY = H - padB;
     const expPath = toPath(expPts);
-    const expArea = `${expPath} L ${toX(6).toFixed(1)} ${baselineY} L ${toX(0).toFixed(1)} ${baselineY} Z`;
+    const lastIdx = expPts.length - 1;
+    const endX = expPts.length === 1 ? padL + innerW : toX(lastIdx);
+    const expArea = `${expPath} L ${endX.toFixed(1)} ${baselineY} L ${toX(0).toFixed(1)} ${baselineY} Z`;
 
-    // Y-axis ticks (4 clean steps)
+    // Y-axis ticks (4 clean steps derived from data domain)
     const ticks = [0, 1, 2, 3].map((idx) => {
       const val = yMin + ((yMax - yMin) * idx) / 3;
-      return { val: Math.round(val / 500) * 500, y: toY(val) };
+      return { val: Math.round(val / 100) * 100, y: toY(val) };
     });
 
-    const xLabels = ['Day 1', 'Day 5', 'Day 10', 'Day 15', 'Day 20', 'Day 25', `Day ${horizonDays}`];
+    // X-axis ticks derived from real dates (at most 7 evenly spaced ticks)
+    const formatAxisDate = (iso: string) => {
+      const parsed = new Date(`${iso}T00:00:00Z`);
+      if (Number.isNaN(parsed.getTime())) return iso;
+      return parsed.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+    };
+    const tickCount = Math.min(7, expTraj.length);
+    const xTickIndices =
+      tickCount <= 1
+        ? [0]
+        : Array.from(
+            new Set(
+              Array.from({ length: tickCount }, (_, idx) =>
+                Math.round((idx / (tickCount - 1)) * (expTraj.length - 1))
+              )
+            )
+          );
+    const xTicks = xTickIndices.map((idx) => ({
+      idx,
+      x: expTraj.length === 1 ? padL + innerW / 2 : toX(idx),
+      label: formatAxisDate(expTraj[idx].date),
+    }));
 
     return {
       W,
@@ -340,12 +379,12 @@ export const VendorCashPlanV3: React.FC = () => {
       floorY,
       floorVal,
       ticks,
-      xLabels,
+      xTicks,
       toX,
       toY,
-      expEndPt: { x: toX(6), y: toY(expEnd), val: expEnd },
+      expEndPt: { x: endX, y: toY(expPts[lastIdx]), val: expPts[lastIdx] },
     };
-  }, [liveScenarios, horizonDays]);
+  }, [liveScenarios]);
 
   const inflowLines = lines.filter((l) => l.lineType === 'EXPECTED_RECEIPT');
   const outflowLines = lines.filter((l) => l.lineType !== 'EXPECTED_RECEIPT');
@@ -517,6 +556,11 @@ export const VendorCashPlanV3: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* RIGHT 8 COLS (rendered first on mobile for chart visibility, right on desktop) */}
         <div className="lg:col-span-8 lg:order-2 space-y-5">
+          {!loading && !svgChart && (
+            <div className="bg-surface-container-lowest border border-outline-border/80 rounded-2xl p-6 text-center text-sm text-on-surface-variant">
+              No cash plan trajectory points available for this date window yet. Add dated plan lines or save a cash plan to render daily projections.
+            </div>
+          )}
           {/* Interactive Multi-Spline Trajectory Card + Live Reserve Floor Slider */}
           {!loading && svgChart && liveScenarios && focusedScenario && (
             <div className="bg-surface-container-lowest border border-outline-border/80 rounded-2xl p-5 sm:p-6 shadow-[0_18px_38px_-12px_rgba(11,16,33,0.06)] space-y-5">
@@ -687,16 +731,16 @@ export const VendorCashPlanV3: React.FC = () => {
                   />
 
                   {/* X-Axis Labels */}
-                  {svgChart.xLabels.map((lbl, i) => (
+                  {svgChart.xTicks.map((xt) => (
                     <text
-                      key={lbl}
-                      x={svgChart.toX(i)}
+                      key={`${xt.idx}-${xt.label}`}
+                      x={xt.x}
                       y={svgChart.H - 8}
                       textAnchor="middle"
                       fontSize="10"
                       fill="#737686"
                     >
-                      {lbl}
+                      {xt.label}
                     </text>
                   ))}
                 </svg>

@@ -289,22 +289,26 @@ export const LenderWorkspace: React.FC = () => {
   ) => {
     setBanner(null);
     try {
-      const verifiedRupees =
-        action === 'ALLOCATE_PARTIAL'
-          ? Math.max(
-              100,
-              Math.round(
-                paiseToInputRupees(payment.confirmedAmountPaise || payment.amountPaise) *
-                  (payment.confirmedAmountPaise ? 1 : 0.6)
-              )
-            )
-          : paiseToInputRupees(payment.amountPaise);
+      const bankPaise = payment.confirmedAmountPaise;
+      if (action !== 'REVERSE_EXCEPTION' && (bankPaise === null || bankPaise === undefined || bankPaise <= 0)) {
+        setBanner({
+          tone: 'err',
+          text: 'No bank credit verified yet; run or wait for provider callback before confirming.',
+        });
+        return;
+      }
 
       await apiRequest(`/lender/reconciliation/${payment.id}/resolve`, {
         method: 'POST',
         body: {
           action,
-          verifiedAmountRupees: action === 'REVERSE_EXCEPTION' ? undefined : verifiedRupees,
+          verifiedAmountPaise: action === 'REVERSE_EXCEPTION' ? undefined : bankPaise,
+          providerReference:
+            action === 'REVERSE_EXCEPTION'
+              ? undefined
+              : payment.providerCallbackId
+                ? payment.referenceNumber
+                : undefined,
           officerNote:
             action === 'CONFIRM_EXACT'
               ? 'Bank UTR statement matched; full installment confirmed.'
@@ -320,6 +324,7 @@ export const LenderWorkspace: React.FC = () => {
         tone: 'err',
         text: err instanceof Error ? err.message : 'Officer resolution failed.',
       });
+      triggerRefreshAll();
     }
   };
 

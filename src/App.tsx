@@ -333,9 +333,35 @@ const PlatformRouter: React.FC = () => {
   );
 };
 
+const EphemeralDbBanner: React.FC = () => {
+  const { isEphemeralDb } = usePlatform();
+  const [dismissed, setDismissed] = React.useState(false);
+
+  if (!isEphemeralDb || dismissed) return null;
+
+  return (
+    <div
+      role="status"
+      className="bg-status-reported-bg border-b border-outline-border text-status-reported-text px-4 py-2 text-xs font-semibold flex items-center justify-between gap-3 z-50 relative"
+    >
+      <span>
+        Ephemeral demo DB: data resets — configure <code>DATABASE_URL</code> in Vercel for persistent PostgreSQL storage.
+      </span>
+      <button
+        type="button"
+        onClick={() => setDismissed(true)}
+        className="px-2 py-0.5 rounded border border-current/25 text-[11px] font-bold hover:opacity-80 shrink-0"
+      >
+        Dismiss
+      </button>
+    </div>
+  );
+};
+
 export default function App() {
   return (
     <PlatformProvider>
+      <EphemeralDbBanner />
       <PlatformRouter />
     </PlatformProvider>
   );

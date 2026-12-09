@@ -117,6 +117,7 @@ interface PlatformContextValue {
   logout: () => Promise<void>;
   dataRevision: number;
   bumpDataRevision: () => void;
+  isEphemeralDb: boolean;
 }
 
 const PlatformContext = createContext<PlatformContextValue | null>(null);
@@ -141,7 +142,25 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [lang, setLangState] = useState<'en' | 'hi'>('en');
   const [dataRevision, setDataRevision] = useState<number>(0);
+  const [isEphemeralDb, setIsEphemeralDb] = useState<boolean>(false);
   const usedFirebaseAuthRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/v1/health', { cache: 'no-store', credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { database?: { isEphemeralFallback?: boolean } } | null) => {
+        if (active && data?.database?.isEphemeralFallback) {
+          setIsEphemeralDb(true);
+        }
+      })
+      .catch(() => {
+        // ignore probe failure when offline
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const navigate = useCallback((path: string) => {
     const currentUrl = `${window.location.pathname}${window.location.search}`;
@@ -440,6 +459,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         logout,
         dataRevision,
         bumpDataRevision,
+        isEphemeralDb,
       }}
     >
       {children}
